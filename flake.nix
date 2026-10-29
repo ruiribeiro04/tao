@@ -6,14 +6,8 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs =
-    {
-      self,
-      nixpkgs,
-      flake-utils,
-    }:
-    flake-utils.lib.eachDefaultSystem (
-      system:
+  outputs = { self, nixpkgs, flake-utils }:
+    flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs { inherit system; };
       in
@@ -30,10 +24,15 @@
             dejavu_fonts
             noto-fonts
             ruff
-            pre-commit
           ];
 
+          env = {
+            PYTHONNOUSERSITE = "1";
+          };
+
           shellHook = ''
+            unset PYTHONPATH
+
             export UV_CACHE_DIR="$PWD/.cache/uv"
             mkdir -p "$UV_CACHE_DIR"
 
@@ -47,6 +46,23 @@
             echo "  ruff format ."
             echo "  ruff check ."
             echo "  uv run mypy src"
+            echo ""
+            echo "Pre-commit is isolated:"
+            echo "  nix develop .#precommit -c pre-commit run --all-files"
+          '';
+        };
+
+        devShells.precommit = pkgs.mkShell {
+          packages = with pkgs; [
+            git
+            ruff
+            pre-commit
+          ];
+
+          shellHook = ''
+            echo "tao pre-commit shell"
+            echo ""
+            echo "Run:"
             echo "  pre-commit run --all-files"
           '';
         };
