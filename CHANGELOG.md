@@ -17,3 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Placeholder `validate`, `resolve`, and `render` commands.
 - Example ranking file.
 - Legal disclaimer and MIT license.
+- Ranking TXT/JSON parser and validation.
+- Real `doctor` checks for ffmpeg capabilities, fonts, cache and disk.
+- `ffprobe` wrapper and synthetic media integration tests.
+- Local render vertical slice: intro, normalized segments, ASS overlay, concat final and JSON report.
+- Example local ranking and synthetic media generation script.

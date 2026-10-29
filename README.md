@@ -9,26 +9,30 @@ The goal is:
 
 ## Status
 
-This repository is currently in **M0: project foundation / CLI scaffold**.
+This repository is currently in **M3: local render vertical slice**.
 
 Implemented:
 
-- Python package scaffold;
 - Nix development shell;
-- basic `tao` CLI;
-- `doctor` command for local tool checks;
-- placeholder commands for future workflow:
-  - `validate`
-  - `resolve`
-  - `render`
+- `tao` CLI;
+- `doctor` checks for ffmpeg/ffprobe, codecs, filters, fonts, cache and disk;
+- TXT and JSON ranking validation;
+- local source rendering from JSON with `source` paths;
+- intro generation;
+- segment normalization to configured resolution/fps;
+- audio loudness normalization and micro fades;
+- global ASS overlay;
+- final MP4 composition via concat;
+- JSON render report;
+- tests with synthetic media.
 
 Not implemented yet:
 
-- ranking parser;
-- AnimeThemes API integration;
+- AnimeThemes API resolution;
 - media downloading;
-- highlight detection;
-- final video rendering.
+- automatic highlight detection;
+- crossfades/transitions;
+- TUI/wizard.
 
 ## Requirements
 
