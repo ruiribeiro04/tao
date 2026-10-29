@@ -37,6 +37,19 @@ def ass_escape(text: str) -> str:
     return text
 
 
+def font_sizes(height: int) -> tuple[int, int, int]:
+    """Return (center, title, small) font sizes scaled to the render height.
+
+    Fixed pixel sizes overflow on small test resolutions, so sizes are derived
+    from the output height with sensible floors for legibility. The hierarchy
+    is enforced top-down so small < title < center always holds.
+    """
+    center = max(24, round(height * 0.066))
+    title = max(18, min(round(height * 0.044), center - 4))
+    small = max(14, min(round(height * 0.026), title - 2))
+    return center, title, small
+
+
 def generate_overlay_ass(
     output: OutputConfig,
     clips: Sequence[OverlayClip],
@@ -44,12 +57,14 @@ def generate_overlay_ass(
     fade_ms: int = 250,
     display_inset: float = 0.2,
 ) -> str:
+    center_font, title_font, small_font = font_sizes(output.height)
+
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
         f"PlayResX: {output.width}",
         f"PlayResY: {output.height}",
-        "WrapStyle: 2",
+        "WrapStyle: 0",
         "ScaledBorderAndShadow: yes",
         "",
         "[V4+ Styles]",
@@ -60,17 +75,20 @@ def generate_overlay_ass(
             "MarginL, MarginR, MarginV, Encoding"
         ),
         (
-            "Style: Center,DejaVu Sans,72,&H00FFFFFF,&H000000FF,&H00000000,"
-            "&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,10,10,10,1"
+            f"Style: Center,DejaVu Sans,{center_font},&H00FFFFFF,&H000000FF,&H00000000,"
+            f"&H64000000,0,0,0,0,100,100,0,0,1,2,1,5,40,40,40,1"
         ),
         (
-            "Style: LowerLeft,DejaVu Sans,48,&H00FFFFFF,&H000000FF,&H00000000,"
-            "&H64000000,0,0,0,0,100,100,0,0,1,2,1,1,60,60,60,1"
+            f"Style: LowerLeft,DejaVu Sans,{title_font},&H00FFFFFF,&H000000FF,&H00000000,"
+            f"&H64000000,0,0,0,0,100,100,0,0,1,2,1,1,40,40,40,1"
         ),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
+
+    small_tag = f"{{\\fs{small_font}}}"
+    reset_tag = "{\\r}"
 
     for clip in clips:
         if clip.duration <= 0:
@@ -91,17 +109,15 @@ def generate_overlay_ass(
             text = fade + ass_escape(clip.title)
         else:
             style = "LowerLeft"
-            small = "{\\fs28}"
-            reset = "{\\r}"
             parts = []
 
             if clip.rank is not None:
-                parts.append(small + ass_escape(f"#{clip.rank:02d}") + reset)
+                parts.append(small_tag + ass_escape(f"#{clip.rank:02d}") + reset_tag)
 
             parts.append(ass_escape(clip.title))
 
             if output.overlay_show_anime and clip.subtitle:
-                parts.append(small + ass_escape(clip.subtitle) + reset)
+                parts.append(small_tag + ass_escape(clip.subtitle) + reset_tag)
 
             text = fade + "\\N".join(parts)
 

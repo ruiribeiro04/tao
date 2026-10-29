@@ -5,6 +5,7 @@ from top_anime_openings.overlay import (
     OverlayClip,
     ass_escape,
     ass_time,
+    font_sizes,
     generate_overlay_ass,
 )
 
@@ -17,6 +18,28 @@ def test_ass_time_formats_centiseconds() -> None:
 def test_ass_escape_escapes_braces_and_newlines() -> None:
     escaped = ass_escape("line1\nline2 {brace}")
     assert escaped == "line1\\Nline2 \\{brace\\}"
+
+
+def test_font_sizes_scale_with_height() -> None:
+    big = font_sizes(1080)
+    small = font_sizes(360)
+    assert big[0] > small[0]
+    assert big[1] > small[1]
+    assert big[2] > small[2]
+    # On small resolutions the center font must stay well below the old fixed 72.
+    assert small[0] < 72
+
+
+def test_font_sizes_keep_hierarchy() -> None:
+    for height in (240, 360, 480, 720, 1080, 1440, 2160):
+        center, title, small = font_sizes(height)
+        assert small < title < center
+
+
+def test_overlay_uses_smart_wrap() -> None:
+    output = OutputConfig(width=320, height=240)
+    ass = generate_overlay_ass(output, [])
+    assert "WrapStyle: 0" in ass
 
 
 def test_generate_overlay_ass_contains_expected_events() -> None:
