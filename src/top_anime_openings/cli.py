@@ -6,9 +6,11 @@ from typing import Annotated
 
 import typer
 from platformdirs import user_cache_path
+from pydantic import ValidationError
 from rich.console import Console
 
 from top_anime_openings import __version__
+from top_anime_openings.text import load_ranking_json, parse_ranking_file
 
 app = typer.Typer(
     help="Generate Top Anime Openings compilation videos.",
@@ -74,8 +76,29 @@ def validate(path: Path) -> None:
         console.print(f"[red]INVALID[/red] not a file: {path}")
         raise typer.Exit(code=2)
 
-    console.print(f"[green]OK[/green] file exists: {path}")
-    console.print("[yellow]WARN[/yellow] full ranking parsing is not implemented yet.")
+    try:
+        if path.suffix.lower() == ".json":
+            ranking = load_ranking_json(path)
+        else:
+            ranking = parse_ranking_file(path)
+    except ValidationError as exc:
+        console.print("[red]INVALID[/red] ranking schema")
+        for error in exc.errors():
+            loc = ".".join(str(part) for part in error["loc"])
+            console.print(f"  {loc}: {error['msg']}")
+        raise typer.Exit(code=2) from exc
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        console.print(f"[red]ERROR[/red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    console.print(f"[green]OK[/green] parsed {len(ranking.entries)} entries")
+    console.print(f"[bold]{ranking.title}[/bold]")
+
+    for entry in ranking.entries:
+        if entry.anime:
+            console.print(f"[cyan]#{entry.rank}[/cyan] {entry.title} — {entry.anime}")
+        else:
+            console.print(f"[cyan]#{entry.rank}[/cyan] {entry.title}")
 
 
 @app.command()
