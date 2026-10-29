@@ -9,6 +9,10 @@ from rich.console import Console
 
 from top_anime_openings import __version__
 from top_anime_openings.doctor import run_doctor
+from top_anime_openings.errors import RenderError, SourceNotFoundError
+from top_anime_openings.ffprobe import FFprobeError
+from top_anime_openings.models import Ranking
+from top_anime_openings.pipeline import render_ranking
 from top_anime_openings.text import load_ranking_json, parse_ranking_file
 
 app = typer.Typer(
@@ -23,6 +27,12 @@ def _version_callback(value: bool) -> None:
     if value:
         console.print(__version__)
         raise typer.Exit()
+
+
+def _load_ranking(path: Path) -> Ranking:
+    if path.suffix.lower() == ".json":
+        return load_ranking_json(path)
+    return parse_ranking_file(path)
 
 
 @app.callback()
@@ -74,10 +84,7 @@ def validate(path: Path) -> None:
         raise typer.Exit(code=2)
 
     try:
-        if path.suffix.lower() == ".json":
-            ranking = load_ranking_json(path)
-        else:
-            ranking = parse_ranking_file(path)
+        ranking = _load_ranking(path)
     except ValidationError as exc:
         console.print("[red]INVALID[/] ranking schema")
         for error in exc.errors():
@@ -115,6 +122,44 @@ def render(
         help="Output video path.",
     ),
 ) -> None:
-    """Render the final compilation video."""
-    console.print(f"[yellow]WARN[/] render is not implemented yet. Input: {path}, output: {output}")
-    raise typer.Exit(code=1)
+    """Render the final compilation video from local sources."""
+    if not path.exists():
+        console.print(f"[red]MISSING[/] file: {path}")
+        raise typer.Exit(code=2)
+
+    if not path.is_file():
+        console.print(f"[red]INVALID[/] not a file: {path}")
+        raise typer.Exit(code=2)
+
+    try:
+        ranking = _load_ranking(path)
+    except ValidationError as exc:
+        console.print("[red]INVALID[/] ranking schema")
+        for error in exc.errors():
+            loc = ".".join(str(part) for part in error["loc"])
+            console.print(f"  {loc}: {error['msg']}")
+        raise typer.Exit(code=2) from exc
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        console.print(f"[red]ERROR[/] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    output_path = output.expanduser().resolve()
+
+    try:
+        report = render_ranking(ranking, output_path, ranking_path=path)
+    except SourceNotFoundError as exc:
+        console.print(f"[red]SOURCE[/] {exc}")
+        raise typer.Exit(code=4) from exc
+    except (RenderError, FFprobeError, OSError) as exc:
+        console.print(f"[red]RENDER[/] {exc}")
+        raise typer.Exit(code=5) from exc
+
+    report_path = output_path.parent / f"{output_path.stem}.report.json"
+    report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    console.print(f"[green]OK[/] rendered {report.entries_rendered}/{report.entries_total} entries")
+    console.print(f"[green]OUTPUT[/] {output_path}")
+    console.print(f"[green]REPORT[/] {report_path}")
+
+    for warning in report.warnings:
+        console.print(f"[yellow]WARN[/] {warning}")
