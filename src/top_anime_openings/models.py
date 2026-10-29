@@ -2,13 +2,76 @@ from __future__ import annotations
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+class OutputConfig(BaseModel):
+    width: int = 1920
+    height: int = 1080
+    fps: int = 30
+    video_codec: str = "libx264"
+    audio_codec: str = "aac"
+    crf: int = 18
+    preset: str = "medium"
+    audio_bitrate: str = "192k"
+    sample_rate: int = 48000
+    channels: int = 2
+    pixel_format: str = "yuv420p"
+    intro_seconds: float = 3.0
+    overlay_show_anime: bool = True
+
+    @field_validator("width", "height")
+    @classmethod
+    def _validate_dimensions(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("width and height must be positive")
+        if value % 2 != 0:
+            raise ValueError("width and height must be even for yuv420p")
+        return value
+
+    @field_validator("fps", "sample_rate", "channels")
+    @classmethod
+    def _validate_positive_int(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("value must be positive")
+        return value
+
+    @field_validator("crf")
+    @classmethod
+    def _validate_crf(cls, value: int) -> int:
+        if value < 0 or value > 51:
+            raise ValueError("crf must be between 0 and 51")
+        return value
+
+    @field_validator("preset", "video_codec", "audio_codec", "pixel_format")
+    @classmethod
+    def _validate_non_empty_string(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("value cannot be empty")
+        return text
+
+    @field_validator("audio_bitrate")
+    @classmethod
+    def _validate_audio_bitrate(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("audio_bitrate cannot be empty")
+        return text
+
+    @field_validator("intro_seconds")
+    @classmethod
+    def _validate_intro_seconds(cls, value: float) -> float:
+        if value < 0:
+            raise ValueError("intro_seconds cannot be negative")
+        return value
 
 
 class RankingEntry(BaseModel):
     rank: int
     title: str
     anime: str | None = None
+    source: str | None = None
 
     @field_validator("rank")
     @classmethod
@@ -41,10 +104,23 @@ class RankingEntry(BaseModel):
         text = value.strip()
         return text or None
 
+    @field_validator("source", mode="before")
+    @classmethod
+    def _normalize_source(cls, value: object) -> str | None:
+        if value is None:
+            return None
+
+        if not isinstance(value, str):
+            raise ValueError("source must be a string or null")
+
+        text = value.strip()
+        return text or None
+
 
 class Ranking(BaseModel):
     version: Literal[1] = 1
     title: str = "Top Anime Openings"
+    output: OutputConfig = Field(default_factory=OutputConfig)
     entries: list[RankingEntry]
 
     @field_validator("title", mode="before")
