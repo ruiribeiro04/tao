@@ -1,1 +1,112 @@
-# tao
+# tao — Top Anime Openings
+
+`tao` is a CLI tool to generate anime opening compilation videos from a simple user-provided ranking.
+
+The goal is:
+
+> input: a list of anime openings
+> output: a single MP4 video with ranked excerpts, minimal overlay, intro, normalized audio, and reproducible cache
+
+## Status
+
+This repository is currently in **M0: project foundation / CLI scaffold**.
+
+Implemented:
+
+- Python package scaffold;
+- Nix development shell;
+- basic `tao` CLI;
+- `doctor` command for local tool checks;
+- placeholder commands for future workflow:
+  - `validate`
+  - `resolve`
+  - `render`
+
+Not implemented yet:
+
+- ranking parser;
+- AnimeThemes API integration;
+- media downloading;
+- highlight detection;
+- final video rendering.
+
+## Requirements
+
+For development:
+
+- Nix with flakes enabled, optional but recommended;
+- `uv`;
+- Python 3.12+;
+- `ffmpeg` and `ffprobe` for future media processing.
+
+## Development
+
+Enter the Nix development shell:
+
+```bash
+nix develop
+```
+
+Install dependencies:
+
+```bash
+uv sync --all-groups
+```
+
+Run the CLI:
+
+```bash
+uv run tao --help
+uv run tao doctor
+uv run tao validate examples/top3.txt
+```
+
+Run tests:
+
+```bash
+uv run pytest
+```
+
+Lint/type checks:
+
+Inside the Nix dev shell, `ruff` is provided natively:
+
+```bash
+ruff format .
+ruff check .
+uv run mypy src
+```
+
+On non-Nix systems, you can usually use:
+
+```bash
+uv run ruff format .
+uv run ruff check .
+uv run mypy src
+```
+
+## Planned user workflow
+
+Eventually, the intended workflow will be:
+
+```bash
+tao render minha-lista.txt \
+  --accept-animethemes-terms \
+  --output top10.mp4
+```
+
+Where `minha-lista.txt` can be as simple as:
+
+```text
+1. Gurenge - Demon Slayer: Kimetsu no Yaiba
+2. unravel - Tokyo Ghoul
+3. DREAM SOLISTER - Hibike! Euphonium
+```
+
+## Legal notice
+
+This project does **not** host, bundle, or redistribute copyrighted anime audio/video content.
+
+Remote providers are intended to be opt-in and must be used according to their terms. The user is responsible for ensuring they have the right to access, download, process, and use any media obtained through the tool.
+
+See [`DISCLAIMER.md`](DISCLAIMER.md).
