@@ -52,3 +52,6 @@ secrets/
 # OS
 .DS_Store
 Thumbs.db
+
+# Generated tao lockfiles may contain provider media links
+*.lock.json

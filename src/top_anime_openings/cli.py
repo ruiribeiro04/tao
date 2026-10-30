@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -8,11 +9,20 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from top_anime_openings import __version__
+from top_anime_openings.animethemes import AnimeThemesClient, resolve_entry
+from top_anime_openings.cache import ApiCache
 from top_anime_openings.doctor import run_doctor
-from top_anime_openings.errors import RenderError, SourceNotFoundError
+from top_anime_openings.errors import AnimeThemesError, RenderError, SourceNotFoundError
 from top_anime_openings.ffprobe import FFprobeError
+from top_anime_openings.lockfile import (
+    Lockfile,
+    ResolvedEntry,
+    default_lock_path,
+    write_lockfile,
+)
 from top_anime_openings.models import Ranking
 from top_anime_openings.pipeline import render_ranking
+from top_anime_openings.ratelimit import TokenBucketRateLimiter
 from top_anime_openings.text import load_ranking_json, parse_ranking_file
 
 app = typer.Typer(
@@ -106,10 +116,132 @@ def validate(path: Path) -> None:
 
 
 @app.command()
-def resolve(path: Path) -> None:
-    """Resolve ranking entries to concrete media sources."""
-    console.print(f"[yellow]WARN[/] resolve is not implemented yet. Target: {path}")
-    raise typer.Exit(code=1)
+def resolve(
+    path: Path,
+    accept_animethemes_terms: bool = typer.Option(
+        False,
+        "--accept-animethemes-terms",
+        help="Accept AnimeThemes provider terms for remote metadata resolution.",
+    ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Lockfile output path. Defaults to <input>.lock.json.",
+    ),
+    first: int = typer.Option(
+        10,
+        "--first",
+        min=1,
+        max=100,
+        help="Number of candidates to request per search query.",
+    ),
+    best_guess: bool = typer.Option(
+        False,
+        "--best-guess",
+        help="Accept ambiguous or low-confidence matches with warnings instead of failing.",
+    ),
+    min_score: float = typer.Option(
+        0.65,
+        "--min-score",
+        min=0.0,
+        max=1.0,
+        help="Minimum automatic acceptance score.",
+    ),
+    cache_dir: Path | None = typer.Option(
+        None,
+        "--cache-dir",
+        help="Override cache directory root.",
+    ),
+) -> None:
+    """Resolve ranking entries to AnimeThemes candidates and write a lockfile."""
+    if not accept_animethemes_terms:
+        console.print(
+            "[red]TERMS[/] AnimeThemes resolution is opt-in. "
+            "Re-run with --accept-animethemes-terms."
+        )
+        raise typer.Exit(code=3)
+
+    if not path.exists():
+        console.print(f"[red]MISSING[/] file: {path}")
+        raise typer.Exit(code=2)
+
+    if not path.is_file():
+        console.print(f"[red]INVALID[/] not a file: {path}")
+        raise typer.Exit(code=2)
+
+    try:
+        ranking = _load_ranking(path)
+    except ValidationError as exc:
+        console.print("[red]INVALID[/] ranking schema")
+        for error in exc.errors():
+            loc = ".".join(str(part) for part in error["loc"])
+            console.print(f"  {loc}: {error['msg']}")
+        raise typer.Exit(code=2) from exc
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        console.print(f"[red]ERROR[/] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    lock_path = output.expanduser().resolve() if output is not None else default_lock_path(path)
+
+    cache_root = cache_dir.expanduser() / "api" / "animethemes" if cache_dir is not None else None
+    client = AnimeThemesClient(
+        rate_limiter=TokenBucketRateLimiter(),
+        cache=ApiCache(root=cache_root),
+    )
+
+    resolved_entries: list[ResolvedEntry] = []
+
+    try:
+        with console.status("Resolving entries via AnimeThemes..."):
+            for entry in ranking.entries:
+                try:
+                    resolved_entry = resolve_entry(
+                        entry,
+                        client,
+                        first=first,
+                        min_score=min_score,
+                        best_guess=best_guess,
+                    )
+                except AnimeThemesError as exc:
+                    resolved_entry = ResolvedEntry(
+                        rank=entry.rank,
+                        title=entry.title,
+                        anime=entry.anime,
+                        error=str(exc),
+                    )
+                resolved_entries.append(resolved_entry)
+    finally:
+        client.close()
+
+    lockfile = Lockfile(
+        generated_at=datetime.now(UTC),
+        ranking_file=str(path),
+        entries=resolved_entries,
+    )
+
+    write_lockfile(lockfile, lock_path)
+
+    resolved_count = sum(1 for item in resolved_entries if item.resolved is not None)
+    console.print(f"[green]OK[/] resolved {resolved_count}/{len(resolved_entries)} entries")
+    console.print(f"[green]LOCKFILE[/] {lock_path}")
+
+    for item in resolved_entries:
+        if item.error:
+            console.print(f"[red]#{item.rank}[/] {item.title}: {item.error}")
+            continue
+
+        if item.resolved is not None:
+            console.print(
+                f"[green]#{item.rank}[/] {item.title} -> "
+                f"{item.resolved.video_basename} ({item.resolved.score:.2f})"
+            )
+
+        for warning in item.warnings:
+            console.print(f"[yellow]#{item.rank} WARN[/] {warning}")
+
+    if resolved_count != len(resolved_entries):
+        raise typer.Exit(code=3)
 
 
 @app.command()
