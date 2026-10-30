@@ -54,6 +54,9 @@ class ResolvedOpening(BaseModel):
     score: float = 0.0
     score_reasons: dict[str, float] = Field(default_factory=dict)
 
+    local_video_path: str | None = None
+    local_audio_path: str | None = None
+
 
 class Highlight(BaseModel):
     start: float

@@ -13,6 +13,7 @@ dependencies = [
   "rich>=13.7",
   "pydantic>=2.7",
   "platformdirs>=4.2",
+  "filelock>=4.2.4",
 ]
 
 [project.scripts]
@@ -60,3 +61,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+
+[[tool.mypy.overrides]]
+module = ["filelock.*"]
+ignore_missing_imports = true

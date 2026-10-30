@@ -37,3 +37,11 @@ class AnimeThemesHTTPError(AnimeThemesError):
     def __init__(self, message: str, status_code: int) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class DownloadError(TaoError):
+    """Raised when media download fails."""
+
+
+class MediaValidationError(TaoError):
+    """Raised when downloaded media fails validation."""
