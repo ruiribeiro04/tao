@@ -12,12 +12,20 @@ from top_anime_openings import __version__
 from top_anime_openings.animethemes import AnimeThemesClient, resolve_entry
 from top_anime_openings.cache import ApiCache
 from top_anime_openings.doctor import run_doctor
-from top_anime_openings.errors import AnimeThemesError, RenderError, SourceNotFoundError
+from top_anime_openings.download import download_lockfile
+from top_anime_openings.errors import (
+    AnimeThemesError,
+    DownloadError,
+    MediaValidationError,
+    RenderError,
+    SourceNotFoundError,
+)
 from top_anime_openings.ffprobe import FFprobeError
 from top_anime_openings.lockfile import (
     Lockfile,
     ResolvedEntry,
     default_lock_path,
+    read_lockfile,
     write_lockfile,
 )
 from top_anime_openings.models import Ranking
@@ -43,6 +51,14 @@ def _load_ranking(path: Path) -> Ranking:
     if path.suffix.lower() == ".json":
         return load_ranking_json(path)
     return parse_ranking_file(path)
+
+
+def _format_bytes(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KiB"
+    return f"{size / (1024 * 1024):.1f} MiB"
 
 
 @app.callback()
@@ -242,6 +258,88 @@ def resolve(
 
     if resolved_count != len(resolved_entries):
         raise typer.Exit(code=3)
+
+
+@app.command()
+def download(
+    path: Path,
+    accept_animethemes_terms: bool = typer.Option(
+        False,
+        "--accept-animethemes-terms",
+        help="Accept AnimeThemes provider terms for remote media download.",
+    ),
+    include_audio: bool = typer.Option(
+        False,
+        "--include-audio",
+        help="Also download separate audio files when available.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Ignore cache and re-download media.",
+    ),
+    cache_dir: Path | None = typer.Option(
+        None,
+        "--cache-dir",
+        help="Override cache directory root.",
+    ),
+    no_verify_media: bool = typer.Option(
+        False,
+        "--no-verify-media",
+        help="Skip ffprobe validation after download.",
+    ),
+) -> None:
+    """Download media referenced by a lockfile into local cache."""
+    if not accept_animethemes_terms:
+        console.print(
+            "[red]TERMS[/] AnimeThemes media download is opt-in. "
+            "Re-run with --accept-animethemes-terms."
+        )
+        raise typer.Exit(code=3)
+
+    if not path.exists():
+        console.print(f"[red]MISSING[/] file: {path}")
+        raise typer.Exit(code=2)
+
+    if not path.is_file():
+        console.print(f"[red]INVALID[/] not a file: {path}")
+        raise typer.Exit(code=2)
+
+    try:
+        read_lockfile(path)
+    except ValidationError as exc:
+        console.print("[red]INVALID[/] lockfile schema. Run tao resolve first.")
+        for error in exc.errors():
+            loc = ".".join(str(part) for part in error["loc"])
+            console.print(f"  {loc}: {error['msg']}")
+        raise typer.Exit(code=2) from exc
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        console.print(f"[red]INVALID[/] lockfile: {exc}. Run tao resolve first.")
+        raise typer.Exit(code=2) from exc
+
+    try:
+        results = download_lockfile(
+            path,
+            cache_dir=cache_dir,
+            include_audio=include_audio,
+            force=force,
+            verify_media=not no_verify_media,
+        )
+    except (DownloadError, MediaValidationError, FFprobeError, OSError) as exc:
+        console.print(f"[red]DOWNLOAD[/] {exc}")
+        raise typer.Exit(code=4) from exc
+
+    console.print(f"[green]OK[/] prepared {len(results)} media files")
+
+    for result in results:
+        status = "CACHED" if result.from_cache else "DOWNLOADED"
+        color = "green" if result.from_cache else "cyan"
+        console.print(
+            f"[{color}]{status}[/] {result.target.kind} {result.target.media_id}: "
+            f"{result.path} ({_format_bytes(result.size)})"
+        )
+
+    console.print(f"[green]LOCKFILE[/] {path.resolve()}")
 
 
 @app.command()
