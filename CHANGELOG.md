@@ -28,3 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lockfile generation via `tao resolve`.
 - Opt-in AnimeThemes terms acceptance.
 - Tests for provider client, scoring, cache, rate limiting and lockfiles.
+- Robust media downloader via `tao download`.
+- Local media cache with atomic writes, file locks, resume support and metadata sidecars.
+- Optional ffprobe validation for downloaded media.
+- Optional separate audio download via `--include-audio`.
+- Lockfile local path tracking for downloaded video/audio.
+- Tests for downloader, cache behavior, resume, validation and CLI download guards.

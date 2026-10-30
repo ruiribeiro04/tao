@@ -9,7 +9,7 @@ The goal is:
 
 ## Status
 
-This repository is currently in **M4: AnimeThemes resolver + lockfile**.
+This repository is currently in **M5: robust media downloader + local cache**.
 
 Implemented:
 
@@ -29,12 +29,15 @@ Implemented:
 - API response cache;
 - candidate scoring;
 - lockfile generation via `tao resolve`;
+- robust media downloader via `tao download`;
+- local media cache with atomic writes, file locks, resume support and metadata sidecars;
+- optional ffprobe validation for downloaded media;
+- optional separate audio download via `--include-audio`;
 - opt-in AnimeThemes terms acceptance;
-- tests with synthetic media and mocked provider responses.
+- tests with synthetic media and mocked provider/download responses.
 
 Not implemented yet:
 
-- media downloading;
 - automatic highlight detection;
 - rendering directly from AnimeThemes lockfile;
 - crossfades/transitions;
