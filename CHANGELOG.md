@@ -22,3 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ffprobe` wrapper and synthetic media integration tests.
 - Local render vertical slice: intro, normalized segments, ASS overlay, concat final and JSON report.
 - Example local ranking and synthetic media generation script.
+- AnimeThemes GraphQL resolver.
+- Rate limiter and API response cache.
+- Candidate scoring for OP themes.
+- Lockfile generation via `tao resolve`.
+- Opt-in AnimeThemes terms acceptance.
+- Tests for provider client, scoring, cache, rate limiting and lockfiles.

@@ -9,7 +9,7 @@ The goal is:
 
 ## Status
 
-This repository is currently in **M3: local render vertical slice**.
+This repository is currently in **M4: AnimeThemes resolver + lockfile**.
 
 Implemented:
 
@@ -19,18 +19,24 @@ Implemented:
 - TXT and JSON ranking validation;
 - local source rendering from JSON with `source` paths;
 - intro generation;
-- segment normalization to configured resolution/fps;
+- segment normalization;
 - audio loudness normalization and micro fades;
 - global ASS overlay;
 - final MP4 composition via concat;
 - JSON render report;
-- tests with synthetic media.
+- AnimeThemes GraphQL resolver;
+- rate-limited API client;
+- API response cache;
+- candidate scoring;
+- lockfile generation via `tao resolve`;
+- opt-in AnimeThemes terms acceptance;
+- tests with synthetic media and mocked provider responses.
 
 Not implemented yet:
 
-- AnimeThemes API resolution;
 - media downloading;
 - automatic highlight detection;
+- rendering directly from AnimeThemes lockfile;
 - crossfades/transitions;
 - TUI/wizard.
 
