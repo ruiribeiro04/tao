@@ -4,6 +4,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+TransitionMode = Literal["none", "fade", "crossfade"]
+
 
 class OutputConfig(BaseModel):
     width: int = 1920
@@ -19,6 +21,8 @@ class OutputConfig(BaseModel):
     pixel_format: str = "yuv420p"
     intro_seconds: float = 3.0
     overlay_show_anime: bool = True
+    transition_mode: TransitionMode = "fade"
+    transition_duration: float = 0.5
 
     @field_validator("width", "height")
     @classmethod
@@ -64,6 +68,15 @@ class OutputConfig(BaseModel):
     def _validate_intro_seconds(cls, value: float) -> float:
         if value < 0:
             raise ValueError("intro_seconds cannot be negative")
+        return value
+
+    @field_validator("transition_duration")
+    @classmethod
+    def _validate_transition_duration(cls, value: float) -> float:
+        if value < 0:
+            raise ValueError("transition_duration cannot be negative")
+        if value > 5:
+            raise ValueError("transition_duration cannot exceed 5 seconds")
         return value
 
 

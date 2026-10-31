@@ -32,6 +32,25 @@ def run_ffmpeg(cmd: list[str], *, cwd: Path | None = None) -> None:
         raise RenderError(f"ffmpeg failed: {detail}")
 
 
+def effective_fade_duration(requested: float, duration: float | None) -> float:
+    if requested <= 0 or duration is None or duration <= 0:
+        return 0.0
+
+    return max(0.0, min(requested, duration / 3.0))
+
+
+def effective_crossfade_duration(requested: float, durations: Sequence[float]) -> float:
+    if requested <= 0 or not durations:
+        return 0.0
+
+    min_duration = min(durations)
+
+    if min_duration <= 0:
+        return 0.0
+
+    return max(0.0, min(requested, min_duration / 2.0))
+
+
 def _escape_concat_path(path: Path) -> str:
     return path.as_posix().replace("'", "'\\''")
 
@@ -49,6 +68,8 @@ def render_segment(
     output: OutputConfig,
     duration: float | None = None,
     start: float | None = None,
+    fade_in: float = 0.0,
+    fade_out: float = 0.0,
 ) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -66,14 +87,30 @@ def render_segment(
         "loudnorm=I=-14:TP=-1.5:LRA=11",
     ]
 
+    if fade_in > 0.01:
+        video_filters.append(f"fade=t=in:st=0:d={fade_in:.3f}")
+
+    if duration is not None and duration > 0 and fade_out > 0.01:
+        fade_out_start = max(0.0, duration - fade_out)
+        if fade_out_start > 0.01:
+            video_filters.append(f"fade=t=out:st={fade_out_start:.3f}:d={fade_out:.3f}")
+
     if duration is not None and duration > 0.1:
-        fade_out_start = max(0.0, duration - 0.03)
-        audio_filters.extend(
-            [
-                "afade=t=in:st=0:d=0.03",
-                f"afade=t=out:st={fade_out_start:.3f}:d=0.03",
-            ]
-        )
+        audio_fade_in = max(0.03, fade_in)
+        audio_fade_out = max(0.03, fade_out)
+
+        if audio_fade_in + audio_fade_out >= duration:
+            audio_fade_in = min(audio_fade_in, duration / 3.0)
+            audio_fade_out = min(audio_fade_out, duration / 3.0)
+
+        if audio_fade_in > 0.01:
+            audio_filters.append(f"afade=t=in:st=0:d={audio_fade_in:.3f}")
+
+        if audio_fade_out > 0.01:
+            audio_fade_out_start = max(0.0, duration - audio_fade_out)
+            audio_filters.append(
+                f"afade=t=out:st={audio_fade_out_start:.3f}:d={audio_fade_out:.3f}"
+            )
 
     filter_complex = f"[0:v]{','.join(video_filters)}[v];[0:a]{','.join(audio_filters)}[a]"
 
@@ -116,6 +153,10 @@ def render_segment(
             str(output.sample_rate),
             "-ac",
             str(output.channels),
+            "-fps_mode",
+            "cfr",
+            "-r",
+            str(output.fps),
             str(destination),
         ]
     )
@@ -166,6 +207,10 @@ def render_intro(destination: Path, output: OutputConfig) -> None:
         str(output.sample_rate),
         "-ac",
         str(output.channels),
+        "-fps_mode",
+        "cfr",
+        "-r",
+        str(output.fps),
         str(destination),
     ]
 
@@ -214,9 +259,128 @@ def compose_final(
         str(output.sample_rate),
         "-ac",
         str(output.channels),
+        "-fps_mode",
+        "cfr",
+        "-r",
+        str(output.fps),
         "-movflags",
         "+faststart",
         str(destination.resolve()),
     ]
+
+    run_ffmpeg(cmd, cwd=work_dir)
+
+
+def compose_crossfade(
+    clip_paths: Sequence[Path],
+    clip_durations: Sequence[float],
+    overlay_ass: Path,
+    destination: Path,
+    output: OutputConfig,
+    work_dir: Path,
+    transition_duration: float,
+) -> None:
+    if len(clip_paths) != len(clip_durations):
+        raise ValueError("clip_paths and clip_durations must have the same length")
+
+    if not clip_paths:
+        raise RenderError("no clips to compose")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    if len(clip_paths) == 1 or transition_duration <= 0.01:
+        concat_path = work_dir / "concat.txt"
+        write_concat_file(clip_paths, concat_path)
+        compose_final(concat_path, overlay_ass, destination, output, work_dir)
+        return
+
+    parts: list[str] = []
+
+    prev_video = "[0:v]"
+    out_duration = clip_durations[0]
+
+    for index in range(1, len(clip_paths)):
+        offset = max(0.0, out_duration - transition_duration)
+        label = f"[vx{index}]"
+        parts.append(
+            f"{prev_video}[{index}:v]"
+            f"xfade=transition=fade:duration={transition_duration:.3f}:"
+            f"offset={offset:.3f}{label}"
+        )
+        out_duration += clip_durations[index] - transition_duration
+        prev_video = label
+
+    final_duration = out_duration
+    video_processing = [f"subtitles={overlay_ass.name}"]
+
+    if final_duration > transition_duration + 0.01:
+        fade_out_start = max(0.0, final_duration - transition_duration)
+        video_processing.append(f"fade=t=out:st={fade_out_start:.3f}:d={transition_duration:.3f}")
+
+    parts.append(f"{prev_video}{','.join(video_processing)}[vout]")
+
+    prev_audio = "[0:a]"
+
+    for index in range(1, len(clip_paths)):
+        label = f"[ax{index}]"
+        parts.append(
+            f"{prev_audio}[{index}:a]acrossfade=d={transition_duration:.3f}:c1=tri:c2=tri{label}"
+        )
+        prev_audio = label
+
+    audio_processing = [
+        f"aresample={output.sample_rate}",
+        "aformat=sample_fmts=fltp:channel_layouts=stereo",
+    ]
+
+    if final_duration > transition_duration + 0.01:
+        fade_out_start = max(0.0, final_duration - transition_duration)
+        audio_processing.append(f"afade=t=out:st={fade_out_start:.3f}:d={transition_duration:.3f}")
+
+    parts.append(f"{prev_audio}{','.join(audio_processing)}[aout]")
+
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+    ]
+
+    for path in clip_paths:
+        cmd.extend(["-i", path.name])
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(parts),
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            output.video_codec,
+            "-preset",
+            output.preset,
+            "-crf",
+            str(output.crf),
+            "-pix_fmt",
+            output.pixel_format,
+            "-c:a",
+            output.audio_codec,
+            "-b:a",
+            output.audio_bitrate,
+            "-ar",
+            str(output.sample_rate),
+            "-ac",
+            str(output.channels),
+            "-fps_mode",
+            "cfr",
+            "-r",
+            str(output.fps),
+            "-movflags",
+            "+faststart",
+            str(destination.resolve()),
+        ]
+    )
 
     run_ffmpeg(cmd, cwd=work_dir)
