@@ -9,7 +9,7 @@ The goal is:
 
 ## Status
 
-This repository is currently in **M5: robust media downloader + local cache**.
+This repository is currently in **M6: highlight detection + lockfile rendering**.
 
 Implemented:
 
@@ -21,7 +21,7 @@ Implemented:
 - intro generation;
 - segment normalization;
 - audio loudness normalization and micro fades;
-- global ASS overlay;
+- global ASS overlay with rank, anime title, OP number and song title;
 - final MP4 composition via concat;
 - JSON render report;
 - AnimeThemes GraphQL resolver;
@@ -33,15 +33,27 @@ Implemented:
 - local media cache with atomic writes, file locks, resume support and metadata sidecars;
 - optional ffprobe validation for downloaded media;
 - optional separate audio download via `--include-audio`;
+- pure-Python audio heuristic highlight detection;
+- highlight cache per video;
+- manual highlight override via `tao highlight set`;
+- rendering directly from AnimeThemes lockfiles with per-segment highlights;
 - opt-in AnimeThemes terms acceptance;
-- tests with synthetic media and mocked provider/download responses.
+- tests with synthetic media, mocked provider/download responses, and lockfile rendering.
+
+Known limitations:
+
+- intro title card is intentionally minimal;
+- segment transitions are hard cuts for now;
+- automatic highlight detection is heuristic-based and may need manual correction;
+- final output may show minor FPS timestamp drift from concat.
 
 Not implemented yet:
 
-- automatic highlight detection;
-- rendering directly from AnimeThemes lockfile;
 - crossfades/transitions;
-- TUI/wizard.
+- richer intro motion graphics;
+- TUI/wizard;
+- community highlight registry;
+- local library scanner.
 
 ## Requirements
 
