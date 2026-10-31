@@ -22,12 +22,16 @@ class RenderedClip:
 def build_overlay_clips(
     clips: Sequence[RenderedClip],
     intro_title: str,
+    *,
+    transition_duration: float = 0.0,
+    crossfade: bool = False,
 ) -> list[OverlayClip]:
     overlay_clips: list[OverlayClip] = []
     cursor = 0.0
 
-    for clip in clips:
+    for index, clip in enumerate(clips):
         title = intro_title if clip.kind == "intro" else clip.title
+
         overlay_clips.append(
             OverlayClip(
                 start=cursor,
@@ -39,6 +43,10 @@ def build_overlay_clips(
                 op_number=clip.op_number,
             )
         )
-        cursor += clip.duration
+
+        if crossfade and transition_duration > 0 and index < len(clips) - 1:
+            cursor += clip.duration - transition_duration
+        else:
+            cursor += clip.duration
 
     return overlay_clips

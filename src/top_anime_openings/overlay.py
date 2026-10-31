@@ -39,12 +39,6 @@ def ass_escape(text: str) -> str:
 
 
 def font_sizes(height: int) -> tuple[int, int, int]:
-    """Return (center, title, small) font sizes scaled to the render height.
-
-    The previous values were readable but visually small on 1080p outputs.
-    These factors keep a clear hierarchy while making the lower-left overlay
-    more prominent without overflowing typical opening titles.
-    """
     center = max(24, round(height * 0.075))
     title = max(18, min(round(height * 0.056), center - 4))
     small = max(14, min(round(height * 0.034), title - 2))
@@ -80,6 +74,7 @@ def generate_overlay_ass(
     *,
     fade_ms: int = 250,
     display_inset: float = 0.12,
+    transition_duration: float = 0.0,
 ) -> str:
     center_font, title_font, small_font = font_sizes(output.height)
     left_margin = _left_margin(output.height)
@@ -122,7 +117,8 @@ def generate_overlay_ass(
         if clip.duration <= 0:
             continue
 
-        inset = min(display_inset, clip.duration / 3)
+        effective_inset = max(display_inset, transition_duration)
+        inset = min(effective_inset, clip.duration / 3)
         start = clip.start + inset
         end = clip.start + clip.duration - inset
 
