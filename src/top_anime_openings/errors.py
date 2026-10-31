@@ -45,3 +45,7 @@ class DownloadError(TaoError):
 
 class MediaValidationError(TaoError):
     """Raised when downloaded media fails validation."""
+
+
+class HighlightError(TaoError):
+    """Raised when highlight detection fails."""
