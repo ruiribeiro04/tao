@@ -16,9 +16,13 @@ class RenderedClip:
     rank: int | None = None
     title: str = ""
     subtitle: str | None = None
+    op_number: int | None = None
 
 
-def build_overlay_clips(clips: Sequence[RenderedClip], intro_title: str) -> list[OverlayClip]:
+def build_overlay_clips(
+    clips: Sequence[RenderedClip],
+    intro_title: str,
+) -> list[OverlayClip]:
     overlay_clips: list[OverlayClip] = []
     cursor = 0.0
 
@@ -32,6 +36,7 @@ def build_overlay_clips(clips: Sequence[RenderedClip], intro_title: str) -> list
                 rank=clip.rank,
                 title=title,
                 subtitle=clip.subtitle,
+                op_number=clip.op_number,
             )
         )
         cursor += clip.duration

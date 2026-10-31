@@ -15,6 +15,7 @@ class OverlayClip:
     rank: int | None = None
     title: str = ""
     subtitle: str | None = None
+    op_number: int | None = None
 
 
 def ass_time(seconds: float) -> str:
@@ -40,14 +41,37 @@ def ass_escape(text: str) -> str:
 def font_sizes(height: int) -> tuple[int, int, int]:
     """Return (center, title, small) font sizes scaled to the render height.
 
-    Fixed pixel sizes overflow on small test resolutions, so sizes are derived
-    from the output height with sensible floors for legibility. The hierarchy
-    is enforced top-down so small < title < center always holds.
+    The previous values were readable but visually small on 1080p outputs.
+    These factors keep a clear hierarchy while making the lower-left overlay
+    more prominent without overflowing typical opening titles.
     """
-    center = max(24, round(height * 0.066))
-    title = max(18, min(round(height * 0.044), center - 4))
-    small = max(14, min(round(height * 0.026), title - 2))
+    center = max(24, round(height * 0.075))
+    title = max(18, min(round(height * 0.056), center - 4))
+    small = max(14, min(round(height * 0.034), title - 2))
     return center, title, small
+
+
+def _left_margin(height: int) -> int:
+    return max(16, round(height * 0.037))
+
+
+def _center_margin(height: int) -> int:
+    return max(24, round(height * 0.055))
+
+
+def _meta_line(clip: OverlayClip) -> str:
+    parts: list[str] = []
+
+    if clip.rank is not None:
+        parts.append(f"#{clip.rank:02d}")
+
+    if clip.subtitle:
+        parts.append(clip.subtitle)
+
+    if clip.op_number is not None and clip.op_number > 0:
+        parts.append(f"OP{clip.op_number}")
+
+    return " - ".join(parts)
 
 
 def generate_overlay_ass(
@@ -55,9 +79,11 @@ def generate_overlay_ass(
     clips: Sequence[OverlayClip],
     *,
     fade_ms: int = 250,
-    display_inset: float = 0.2,
+    display_inset: float = 0.12,
 ) -> str:
     center_font, title_font, small_font = font_sizes(output.height)
+    left_margin = _left_margin(output.height)
+    center_margin = _center_margin(output.height)
 
     lines = [
         "[Script Info]",
@@ -76,11 +102,13 @@ def generate_overlay_ass(
         ),
         (
             f"Style: Center,DejaVu Sans,{center_font},&H00FFFFFF,&H000000FF,&H00000000,"
-            f"&H64000000,0,0,0,0,100,100,0,0,1,2,1,5,40,40,40,1"
+            f"&H64000000,0,0,0,0,100,100,0,0,1,2,1,5,{center_margin},{center_margin},"
+            f"{center_margin},1"
         ),
         (
             f"Style: LowerLeft,DejaVu Sans,{title_font},&H00FFFFFF,&H000000FF,&H00000000,"
-            f"&H64000000,0,0,0,0,100,100,0,0,1,2,1,1,40,40,40,1"
+            f"&H64000000,0,0,0,0,100,100,0,0,1,2,1,1,{left_margin},{left_margin},"
+            f"{left_margin},1"
         ),
         "",
         "[Events]",
@@ -111,13 +139,11 @@ def generate_overlay_ass(
             style = "LowerLeft"
             parts = []
 
-            if clip.rank is not None:
-                parts.append(small_tag + ass_escape(f"#{clip.rank:02d}") + reset_tag)
+            meta = _meta_line(clip)
+            if meta:
+                parts.append(small_tag + ass_escape(meta) + reset_tag)
 
             parts.append(ass_escape(clip.title))
-
-            if output.overlay_show_anime and clip.subtitle:
-                parts.append(small_tag + ass_escape(clip.subtitle) + reset_tag)
 
             text = fade + "\\N".join(parts)
 

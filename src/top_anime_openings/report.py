@@ -9,6 +9,8 @@ class ClipReport(BaseModel):
     kind: str
     rank: int | None = None
     duration: float
+    start: float | None = None
+    highlight_method: str | None = None
 
 
 class RenderReport(BaseModel):

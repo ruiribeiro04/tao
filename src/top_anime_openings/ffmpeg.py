@@ -47,7 +47,8 @@ def render_segment(
     source: Path,
     destination: Path,
     output: OutputConfig,
-    duration: float | None,
+    duration: float | None = None,
+    start: float | None = None,
 ) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -81,32 +82,43 @@ def render_segment(
         "-hide_banner",
         "-nostdin",
         "-y",
-        "-i",
-        str(source),
-        "-filter_complex",
-        filter_complex,
-        "-map",
-        "[v]",
-        "-map",
-        "[a]",
-        "-c:v",
-        output.video_codec,
-        "-preset",
-        output.preset,
-        "-crf",
-        str(output.crf),
-        "-pix_fmt",
-        output.pixel_format,
-        "-c:a",
-        output.audio_codec,
-        "-b:a",
-        output.audio_bitrate,
-        "-ar",
-        str(output.sample_rate),
-        "-ac",
-        str(output.channels),
-        str(destination),
     ]
+
+    if start is not None and start > 0:
+        cmd.extend(["-ss", f"{start:.3f}"])
+
+    cmd.extend(["-i", str(source)])
+
+    if duration is not None and duration > 0:
+        cmd.extend(["-t", f"{duration:.3f}"])
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-c:v",
+            output.video_codec,
+            "-preset",
+            output.preset,
+            "-crf",
+            str(output.crf),
+            "-pix_fmt",
+            output.pixel_format,
+            "-c:a",
+            output.audio_codec,
+            "-b:a",
+            output.audio_bitrate,
+            "-ar",
+            str(output.sample_rate),
+            "-ac",
+            str(output.channels),
+            str(destination),
+        ]
+    )
 
     run_ffmpeg(cmd)
 
