@@ -26,7 +26,6 @@ def test_font_sizes_scale_with_height() -> None:
     assert big[0] > small[0]
     assert big[1] > small[1]
     assert big[2] > small[2]
-    # On small resolutions the center font must stay well below the old fixed 72.
     assert small[0] < 72
 
 
@@ -67,3 +66,25 @@ def test_generate_overlay_ass_contains_expected_events() -> None:
     assert "#01" in ass
     assert "\\{A\\}" in ass
     assert "Anime B" in ass
+
+
+def test_generate_overlay_ass_includes_op_number() -> None:
+    output = OutputConfig(width=1920, height=1080, overlay_show_anime=True)
+    clips = [
+        OverlayClip(
+            start=0.0,
+            duration=15.0,
+            kind="segment",
+            rank=1,
+            title="Gurenge",
+            subtitle="Kimetsu no Yaiba",
+            op_number=1,
+        )
+    ]
+
+    ass = generate_overlay_ass(output, clips)
+
+    assert "#01" in ass
+    assert "Kimetsu no Yaiba" in ass
+    assert "OP1" in ass
+    assert "Gurenge" in ass

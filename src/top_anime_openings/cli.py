@@ -12,7 +12,7 @@ from top_anime_openings import __version__
 from top_anime_openings.animethemes import AnimeThemesClient, resolve_entry
 from top_anime_openings.cache import ApiCache
 from top_anime_openings.doctor import run_doctor
-from top_anime_openings.download import download_lockfile
+from top_anime_openings.download import default_media_cache_root, download_lockfile
 from top_anime_openings.errors import (
     AnimeThemesError,
     DownloadError,
@@ -20,8 +20,10 @@ from top_anime_openings.errors import (
     RenderError,
     SourceNotFoundError,
 )
-from top_anime_openings.ffprobe import FFprobeError
+from top_anime_openings.ffprobe import FFprobeError, probe_media
+from top_anime_openings.highlight import detect_highlight
 from top_anime_openings.lockfile import (
+    Highlight,
     Lockfile,
     ResolvedEntry,
     default_lock_path,
@@ -29,7 +31,7 @@ from top_anime_openings.lockfile import (
     write_lockfile,
 )
 from top_anime_openings.models import Ranking
-from top_anime_openings.pipeline import render_ranking
+from top_anime_openings.pipeline import render_lockfile, render_ranking
 from top_anime_openings.ratelimit import TokenBucketRateLimiter
 from top_anime_openings.text import load_ranking_json, parse_ranking_file
 
@@ -39,6 +41,13 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 console = Console()
+
+highlight_app = typer.Typer(
+    help="Manage opening highlights.",
+    no_args_is_help=True,
+    pretty_exceptions_show_locals=False,
+)
+app.add_typer(highlight_app, name="highlight")
 
 
 def _version_callback(value: bool) -> None:
@@ -59,6 +68,28 @@ def _format_bytes(size: int) -> str:
     if size < 1024 * 1024:
         return f"{size / 1024:.1f} KiB"
     return f"{size / (1024 * 1024):.1f} MiB"
+
+
+def _read_lockfile_or_exit(path: Path) -> Lockfile:
+    if not path.exists():
+        console.print(f"[red]MISSING[/] file: {path}")
+        raise typer.Exit(code=2)
+
+    if not path.is_file():
+        console.print(f"[red]INVALID[/] not a file: {path}")
+        raise typer.Exit(code=2)
+
+    try:
+        return read_lockfile(path)
+    except ValidationError as exc:
+        console.print("[red]INVALID[/] lockfile schema. Run tao resolve first.")
+        for error in exc.errors():
+            loc = ".".join(str(part) for part in error["loc"])
+            console.print(f"  {loc}: {error['msg']}")
+        raise typer.Exit(code=2) from exc
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        console.print(f"[red]INVALID[/] lockfile: {exc}. Run tao resolve first.")
+        raise typer.Exit(code=2) from exc
 
 
 @app.callback()
@@ -297,25 +328,7 @@ def download(
         )
         raise typer.Exit(code=3)
 
-    if not path.exists():
-        console.print(f"[red]MISSING[/] file: {path}")
-        raise typer.Exit(code=2)
-
-    if not path.is_file():
-        console.print(f"[red]INVALID[/] not a file: {path}")
-        raise typer.Exit(code=2)
-
-    try:
-        read_lockfile(path)
-    except ValidationError as exc:
-        console.print("[red]INVALID[/] lockfile schema. Run tao resolve first.")
-        for error in exc.errors():
-            loc = ".".join(str(part) for part in error["loc"])
-            console.print(f"  {loc}: {error['msg']}")
-        raise typer.Exit(code=2) from exc
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        console.print(f"[red]INVALID[/] lockfile: {exc}. Run tao resolve first.")
-        raise typer.Exit(code=2) from exc
+    _read_lockfile_or_exit(path)
 
     try:
         results = download_lockfile(
@@ -342,6 +355,164 @@ def download(
     console.print(f"[green]LOCKFILE[/] {path.resolve()}")
 
 
+@highlight_app.command("detect")
+def highlight_detect(
+    path: Path,
+    excerpt_seconds: float = typer.Option(
+        15.0,
+        "--excerpt-seconds",
+        min=1.0,
+        max=90.0,
+        help="Target excerpt duration in seconds.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Recompute highlights and overwrite existing manual highlights.",
+    ),
+    cache_dir: Path | None = typer.Option(
+        None,
+        "--cache-dir",
+        help="Override cache directory root.",
+    ),
+) -> None:
+    """Detect or refresh highlights for a downloaded lockfile."""
+    lockfile = _read_lockfile_or_exit(path)
+    cache_root = default_media_cache_root(cache_dir)
+    updated = False
+    errors = 0
+
+    for entry in lockfile.entries:
+        resolved = entry.resolved
+
+        if resolved is None:
+            console.print(f"[red]#{entry.rank}[/] {entry.title}: unresolved entry")
+            errors += 1
+            continue
+
+        if entry.highlight is not None and entry.highlight.method == "manual" and not force:
+            console.print(f"[yellow]#{entry.rank}[/] {entry.title}: skipping manual highlight")
+            continue
+
+        if resolved.local_video_path is None:
+            console.print(
+                f"[red]#{entry.rank}[/] {entry.title}: missing local_video_path; run tao download"
+            )
+            errors += 1
+            continue
+
+        source = Path(resolved.local_video_path).expanduser()
+        if not source.exists():
+            console.print(f"[red]#{entry.rank}[/] {entry.title}: local source not found: {source}")
+            errors += 1
+            continue
+
+        try:
+            info = probe_media(source)
+        except FFprobeError as exc:
+            console.print(f"[red]#{entry.rank}[/] {entry.title}: ffprobe failed: {exc}")
+            errors += 1
+            continue
+
+        if info.duration is None or info.duration <= 0:
+            console.print(f"[red]#{entry.rank}[/] {entry.title}: invalid duration")
+            errors += 1
+            continue
+
+        highlight = detect_highlight(
+            source,
+            info.duration,
+            excerpt_seconds,
+            cache_root=cache_root,
+            video_id=resolved.video_id,
+            provider=resolved.provider,
+            force=force,
+        )
+
+        entry.highlight = highlight
+        updated = True
+
+        console.print(
+            f"[green]#{entry.rank}[/] {entry.title}: "
+            f"{highlight.start:.2f}s +{highlight.duration:.2f}s "
+            f"({highlight.method}, confidence={highlight.confidence:.2f})"
+        )
+
+        for warning in highlight.warnings:
+            console.print(f"[yellow]#{entry.rank} WARN[/] {warning}")
+
+    if updated:
+        write_lockfile(lockfile, path)
+        console.print(f"[green]LOCKFILE[/] {path.resolve()}")
+
+    if errors:
+        console.print(f"[red]FAIL[/] highlight detect: {errors} entry errors")
+        raise typer.Exit(code=3)
+
+    console.print("[green]PASS[/] highlight detect")
+
+
+@highlight_app.command("set")
+def highlight_set(
+    path: Path,
+    rank: int = typer.Option(..., "--rank", "-r", min=1, help="Entry rank to update."),
+    start: float = typer.Option(..., "--start", "-s", min=0.0, help="Highlight start in seconds."),
+    duration: float = typer.Option(
+        15.0,
+        "--duration",
+        "-d",
+        min=0.1,
+        help="Highlight duration in seconds.",
+    ),
+) -> None:
+    """Set a manual highlight for one lockfile entry."""
+    lockfile = _read_lockfile_or_exit(path)
+
+    for entry in lockfile.entries:
+        if entry.rank != rank:
+            continue
+
+        entry.highlight = Highlight(
+            start=round(start, 3),
+            duration=round(duration, 3),
+            method="manual",
+            confidence=1.0,
+            warnings=[],
+        )
+
+        write_lockfile(lockfile, path)
+        console.print(
+            f"[green]OK[/] #{rank} {entry.title}: manual highlight {start:.2f}s +{duration:.2f}s"
+        )
+        console.print(f"[green]LOCKFILE[/] {path.resolve()}")
+        return
+
+    console.print(f"[red]MISSING[/] rank {rank} not found in lockfile")
+    raise typer.Exit(code=2)
+
+
+@highlight_app.command("show")
+def highlight_show(path: Path) -> None:
+    """Show highlights stored in a lockfile."""
+    lockfile = _read_lockfile_or_exit(path)
+
+    for entry in lockfile.entries:
+        highlight = entry.highlight
+
+        if highlight is None:
+            console.print(f"[yellow]#{entry.rank}[/] {entry.title}: no highlight")
+            continue
+
+        console.print(
+            f"[cyan]#{entry.rank}[/] {entry.title}: "
+            f"{highlight.start:.2f}s +{highlight.duration:.2f}s "
+            f"({highlight.method}, confidence={highlight.confidence:.2f})"
+        )
+
+        for warning in highlight.warnings:
+            console.print(f"[yellow]#{entry.rank} WARN[/] {warning}")
+
+
 @app.command()
 def render(
     path: Path,
@@ -351,8 +522,30 @@ def render(
         "-o",
         help="Output video path.",
     ),
+    from_lockfile: bool = typer.Option(
+        False,
+        "--lockfile",
+        help="Treat input path as a lockfile even if the filename does not end in .lock.json.",
+    ),
+    excerpt_seconds: float = typer.Option(
+        15.0,
+        "--excerpt-seconds",
+        min=1.0,
+        max=90.0,
+        help="Excerpt duration when auto-detecting highlights from a lockfile.",
+    ),
+    force_highlight: bool = typer.Option(
+        False,
+        "--force-highlight",
+        help="Recompute highlights even if cached/manual highlights exist.",
+    ),
+    cache_dir: Path | None = typer.Option(
+        None,
+        "--cache-dir",
+        help="Override cache directory root.",
+    ),
 ) -> None:
-    """Render the final compilation video from local sources."""
+    """Render the final compilation video from local sources or a lockfile."""
     if not path.exists():
         console.print(f"[red]MISSING[/] file: {path}")
         raise typer.Exit(code=2)
@@ -361,28 +554,37 @@ def render(
         console.print(f"[red]INVALID[/] not a file: {path}")
         raise typer.Exit(code=2)
 
+    output_path = output.expanduser().resolve()
+    use_lockfile = from_lockfile or path.name.endswith(".lock.json")
+
     try:
-        ranking = _load_ranking(path)
+        if use_lockfile:
+            _read_lockfile_or_exit(path)
+            report = render_lockfile(
+                path,
+                output_path,
+                excerpt_seconds=excerpt_seconds,
+                cache_dir=cache_dir,
+                force_highlight=force_highlight,
+            )
+        else:
+            ranking = _load_ranking(path)
+            report = render_ranking(ranking, output_path, ranking_path=path)
     except ValidationError as exc:
-        console.print("[red]INVALID[/] ranking schema")
+        console.print("[red]INVALID[/] input schema")
         for error in exc.errors():
             loc = ".".join(str(part) for part in error["loc"])
             console.print(f"  {loc}: {error['msg']}")
         raise typer.Exit(code=2) from exc
-    except (ValueError, OSError, UnicodeDecodeError) as exc:
-        console.print(f"[red]ERROR[/] {exc}")
-        raise typer.Exit(code=2) from exc
-
-    output_path = output.expanduser().resolve()
-
-    try:
-        report = render_ranking(ranking, output_path, ranking_path=path)
     except SourceNotFoundError as exc:
         console.print(f"[red]SOURCE[/] {exc}")
         raise typer.Exit(code=4) from exc
     except (RenderError, FFprobeError, OSError) as exc:
         console.print(f"[red]RENDER[/] {exc}")
         raise typer.Exit(code=5) from exc
+    except (ValueError, UnicodeDecodeError) as exc:
+        console.print(f"[red]ERROR[/] {exc}")
+        raise typer.Exit(code=2) from exc
 
     report_path = output_path.parent / f"{output_path.stem}.report.json"
     report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
