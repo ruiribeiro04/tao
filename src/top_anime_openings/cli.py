@@ -30,7 +30,7 @@ from top_anime_openings.lockfile import (
     read_lockfile,
     write_lockfile,
 )
-from top_anime_openings.models import Ranking
+from top_anime_openings.models import OutputConfig, Ranking
 from top_anime_openings.pipeline import render_lockfile, render_ranking
 from top_anime_openings.ratelimit import TokenBucketRateLimiter
 from top_anime_openings.text import load_ranking_json, parse_ranking_file
@@ -48,6 +48,8 @@ highlight_app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 app.add_typer(highlight_app, name="highlight")
+
+VALID_TRANSITION_MODES = {"none", "fade", "crossfade"}
 
 
 def _version_callback(value: bool) -> None:
@@ -90,6 +92,42 @@ def _read_lockfile_or_exit(path: Path) -> Lockfile:
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         console.print(f"[red]INVALID[/] lockfile: {exc}. Run tao resolve first.")
         raise typer.Exit(code=2) from exc
+
+
+def _normalize_transition_mode(value: str | None) -> str | None:
+    if value is None:
+        return None
+
+    normalized = value.strip().lower()
+
+    if normalized not in VALID_TRANSITION_MODES:
+        raise typer.BadParameter("transition must be one of: none, fade, crossfade")
+
+    return normalized
+
+
+def _apply_transition_override(
+    output: OutputConfig,
+    mode: str | None,
+    duration: float | None,
+) -> OutputConfig:
+    normalized_mode = _normalize_transition_mode(mode)
+
+    if duration is not None and (duration < 0 or duration > 5):
+        raise typer.BadParameter("transition-duration must be between 0 and 5 seconds")
+
+    updates: dict[str, object] = {}
+
+    if normalized_mode is not None:
+        updates["transition_mode"] = normalized_mode
+
+    if duration is not None:
+        updates["transition_duration"] = duration
+
+    if not updates:
+        return output
+
+    return output.model_copy(update=updates)
 
 
 @app.callback()
@@ -544,6 +582,20 @@ def render(
         "--cache-dir",
         help="Override cache directory root.",
     ),
+    transition: Annotated[
+        str | None,
+        typer.Option(
+            "--transition",
+            help="Transition mode: none, fade, crossfade. Default: fade.",
+        ),
+    ] = None,
+    transition_duration: Annotated[
+        float | None,
+        typer.Option(
+            "--transition-duration",
+            help="Transition duration in seconds. Default: 0.5.",
+        ),
+    ] = None,
 ) -> None:
     """Render the final compilation video from local sources or a lockfile."""
     if not path.exists():
@@ -560,15 +612,30 @@ def render(
     try:
         if use_lockfile:
             _read_lockfile_or_exit(path)
+            output_config = _apply_transition_override(
+                OutputConfig(),
+                transition,
+                transition_duration,
+            )
             report = render_lockfile(
                 path,
                 output_path,
                 excerpt_seconds=excerpt_seconds,
                 cache_dir=cache_dir,
                 force_highlight=force_highlight,
+                output_config=output_config,
             )
         else:
             ranking = _load_ranking(path)
+            ranking = ranking.model_copy(
+                update={
+                    "output": _apply_transition_override(
+                        ranking.output,
+                        transition,
+                        transition_duration,
+                    )
+                }
+            )
             report = render_ranking(ranking, output_path, ranking_path=path)
     except ValidationError as exc:
         console.print("[red]INVALID[/] input schema")
