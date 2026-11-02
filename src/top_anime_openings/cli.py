@@ -35,6 +35,7 @@ from top_anime_openings.make import make_ranking
 from top_anime_openings.models import OutputConfig, Ranking
 from top_anime_openings.pipeline import render_lockfile, render_ranking
 from top_anime_openings.ratelimit import TokenBucketRateLimiter
+from top_anime_openings.summary import summarize_lockfile
 from top_anime_openings.text import load_ranking_json, parse_ranking_file
 
 app = typer.Typer(
@@ -228,6 +229,11 @@ def resolve(
         "--best-guess",
         help="Accept ambiguous or low-confidence matches with warnings instead of failing.",
     ),
+    allow_partial: bool = typer.Option(
+        False,
+        "--allow-partial",
+        help="Write lockfile and exit successfully even if some entries fail to resolve.",
+    ),
     min_score: float = typer.Option(
         0.65,
         "--min-score",
@@ -327,7 +333,7 @@ def resolve(
         for warning in item.warnings:
             console.print(f"[yellow]#{item.rank} WARN[/] {warning}")
 
-    if resolved_count != len(resolved_entries):
+    if resolved_count != len(resolved_entries) and (not allow_partial or resolved_count == 0):
         raise typer.Exit(code=3)
 
 
@@ -865,3 +871,27 @@ def render(
 
     for warning in report.warnings:
         console.print(f"[yellow]WARN[/] {warning}")
+
+
+@app.command()
+def summary(
+    path: Path,
+    fail_on_error: bool = typer.Option(
+        False,
+        "--fail-on-error",
+        help="Exit with code 1 if any lockfile entry is unresolved or failed.",
+    ),
+) -> None:
+    """Summarize resolution results from a lockfile."""
+    lockfile = _read_lockfile_or_exit(path)
+    rows, resolved_count, total = summarize_lockfile(lockfile)
+
+    for row in rows:
+        color = "green" if row.status == "OK" else "red"
+        anime = f" | input_anime={row.anime}" if row.anime else ""
+        console.print(f"[{color}]{row.status}[/] #{row.rank} {row.title}{anime} -> {row.detail}")
+
+    console.print(f"[bold]resolved[/bold] {resolved_count}/{total}")
+
+    if fail_on_error and resolved_count != total:
+        raise typer.Exit(code=1)
