@@ -9,7 +9,7 @@ The goal is:
 
 ## Status
 
-This repository is currently in **M7: render transitions**.
+This repository is currently in **M8: one-shot make pipeline**.
 
 Implemented:
 
@@ -37,23 +37,22 @@ Implemented:
 - highlight cache per video;
 - manual highlight override via `tao highlight set`;
 - rendering directly from AnimeThemes lockfiles with per-segment highlights;
-- render transitions:
-  - `none` for hard cuts;
-  - `fade` for dip-to-black/audio fades;
-  - `crossfade` for ffmpeg `xfade`/`acrossfade`;
-- default transition mode `fade` with 0.5 second duration;
-- CFR output enforcement to reduce concat FPS drift;
+- render transitions: `none`, `fade`, `crossfade`;
+- one-shot `tao make` command orchestrating resolve, download, highlight and render;
+- aggregate make report JSON;
 - opt-in AnimeThemes terms acceptance;
-- tests with synthetic media, mocked provider/download responses, highlight rendering and transitions.
+- tests with synthetic media, mocked provider/download responses, highlight rendering, transitions and one-shot CLI guards.
 
 Known limitations:
 
 - intro title card is intentionally minimal;
 - automatic highlight detection is heuristic-based and may need manual correction;
-- crossfade changes total output duration by overlapping clips.
+- crossfade changes total output duration by overlapping clips;
+- `tao make` is sequential; render dominates runtime and is not yet parallelized or segment-cached.
 
 Not implemented yet:
 
+- batch hardening for 50-100 openings;
 - richer intro motion graphics;
 - TUI/wizard;
 - community highlight registry;
