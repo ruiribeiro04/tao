@@ -9,7 +9,7 @@ The goal is:
 
 ## Status
 
-This repository is currently in **M6: highlight detection + lockfile rendering**.
+This repository is currently in **M7: render transitions**.
 
 Implemented:
 
@@ -20,9 +20,9 @@ Implemented:
 - local source rendering from JSON with `source` paths;
 - intro generation;
 - segment normalization;
-- audio loudness normalization and micro fades;
+- audio loudness normalization;
 - global ASS overlay with rank, anime title, OP number and song title;
-- final MP4 composition via concat;
+- final MP4 composition;
 - JSON render report;
 - AnimeThemes GraphQL resolver;
 - rate-limited API client;
@@ -37,19 +37,23 @@ Implemented:
 - highlight cache per video;
 - manual highlight override via `tao highlight set`;
 - rendering directly from AnimeThemes lockfiles with per-segment highlights;
+- render transitions:
+  - `none` for hard cuts;
+  - `fade` for dip-to-black/audio fades;
+  - `crossfade` for ffmpeg `xfade`/`acrossfade`;
+- default transition mode `fade` with 0.5 second duration;
+- CFR output enforcement to reduce concat FPS drift;
 - opt-in AnimeThemes terms acceptance;
-- tests with synthetic media, mocked provider/download responses, and lockfile rendering.
+- tests with synthetic media, mocked provider/download responses, highlight rendering and transitions.
 
 Known limitations:
 
 - intro title card is intentionally minimal;
-- segment transitions are hard cuts for now;
 - automatic highlight detection is heuristic-based and may need manual correction;
-- final output may show minor FPS timestamp drift from concat.
+- crossfade changes total output duration by overlapping clips.
 
 Not implemented yet:
 
-- crossfades/transitions;
 - richer intro motion graphics;
 - TUI/wizard;
 - community highlight registry;

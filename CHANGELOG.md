@@ -40,3 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rendering directly from AnimeThemes lockfiles with per-segment highlights.
 - Richer ASS overlay with rank, anime title, OP number and song title.
 - Tests for highlight detection, overlay, CLI highlight commands and lockfile rendering.
+- Pure-Python audio heuristic highlight detection with robust confidence scoring.
+- Highlight cache per video and manual override via `tao highlight set`.
+- `tao highlight detect` / `show` / `set` commands.
+- Rendering directly from AnimeThemes lockfiles with per-segment highlights.
+- Richer ASS overlay with rank, anime title, OP number and song title.
+- Render transitions: `none`, `fade`, and `crossfade`.
+- Default fade duration of 0.5 seconds.
+- Crossfade support using ffmpeg `xfade` and `acrossfade`.
+- Overlay timing adjusted for transitions.
+- CFR output enforcement to reduce concat FPS drift.
+- Tests for highlight detection, overlay, CLI highlight commands, lockfile rendering, transition configuration, overlay transition delay, and crossfade duration math.
