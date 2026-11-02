@@ -5,6 +5,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 TransitionMode = Literal["none", "fade", "crossfade"]
+ThemeType = Literal["OP", "ED", "IN"]
 
 
 class OutputConfig(BaseModel):
@@ -84,6 +85,8 @@ class RankingEntry(BaseModel):
     rank: int
     title: str
     anime: str | None = None
+    theme_type: ThemeType | None = None
+    sequence: int | None = None
     source: str | None = None
 
     @field_validator("rank")
@@ -128,6 +131,22 @@ class RankingEntry(BaseModel):
 
         text = value.strip()
         return text or None
+
+    @model_validator(mode="after")
+    def _validate_theme_fields(self) -> Self:
+        if self.theme_type is not None:
+            if self.anime is None:
+                raise ValueError("theme_type requires anime")
+            if self.sequence is None:
+                self.sequence = 1
+
+        if self.sequence is not None:
+            if self.anime is None:
+                raise ValueError("sequence requires anime")
+            if self.sequence < 1:
+                raise ValueError("sequence must be positive")
+
+        return self
 
 
 class Ranking(BaseModel):

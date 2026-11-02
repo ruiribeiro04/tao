@@ -4,7 +4,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-from top_anime_openings.models import Ranking, RankingEntry
+from top_anime_openings.models import Ranking, RankingEntry, ThemeType
 
 _RANK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*(\d+)\s*[.):]\s*(.+)$"),
@@ -15,6 +15,26 @@ _RANK_PATTERNS: tuple[re.Pattern[str], ...] = (
 _RANK_ONLY = re.compile(r"^\s*\d+\s*[.):|;]?\s*$")
 _SEPARATOR_ONLY = re.compile(r"^[\s\-|;:.()]+$")
 _ENTRY_SEPARATOR = re.compile(r"\s*(?:\||;)\s*|\s+-\s+")
+
+_THEME_SUFFIX_RE = re.compile(
+    r"^(?P<type>OP|ED|IN|OPENING|ENDING|INSERT)\s*(?:#?\s*(?P<sequence>\d+))?$",
+    re.IGNORECASE,
+)
+
+_THEME_TRAILING_RE = re.compile(
+    r"^(?P<anime>.+?)\s+(?P<type>OP|ED|IN|OPENING|ENDING|INSERT)"
+    r"\s*(?:#?\s*(?P<sequence>\d+))?$",
+    re.IGNORECASE,
+)
+
+_THEME_TYPE_ALIASES: dict[str, ThemeType] = {
+    "OP": "OP",
+    "OPENING": "OP",
+    "ED": "ED",
+    "ENDING": "ED",
+    "IN": "IN",
+    "INSERT": "IN",
+}
 
 
 def _normalize_line(raw: str) -> str:
@@ -39,6 +59,46 @@ def _extract_rank(line: str) -> tuple[int | None, str]:
     return None, line
 
 
+def _normalize_theme_type(value: str) -> ThemeType:
+    key = value.upper()
+    if key not in _THEME_TYPE_ALIASES:
+        raise ValueError(f"unsupported theme type: {value}")
+
+    return _THEME_TYPE_ALIASES[key]
+
+
+def _parse_theme_token(token: str) -> tuple[ThemeType, int] | None:
+    match = _THEME_SUFFIX_RE.match(token.strip())
+    if match is None:
+        return None
+
+    sequence_text = match.group("sequence")
+    sequence = int(sequence_text) if sequence_text else 1
+
+    if sequence < 1:
+        return None
+
+    return _normalize_theme_type(match.group("type")), sequence
+
+
+def _parse_trailing_theme(remainder: str) -> tuple[str, ThemeType, int] | None:
+    match = _THEME_TRAILING_RE.match(remainder.strip())
+    if match is None:
+        return None
+
+    anime = match.group("anime").strip()
+    if not anime:
+        return None
+
+    sequence_text = match.group("sequence")
+    sequence = int(sequence_text) if sequence_text else 1
+
+    if sequence < 1:
+        return None
+
+    return anime, _normalize_theme_type(match.group("type")), sequence
+
+
 def _parse_line(line: str, fallback_rank: int) -> RankingEntry | None:
     normalized = _normalize_line(line)
 
@@ -53,9 +113,49 @@ def _parse_line(line: str, fallback_rank: int) -> RankingEntry | None:
     if not remainder or _SEPARATOR_ONLY.match(remainder):
         raise ValueError("missing title")
 
+    theme_type: ThemeType | None = None
+    sequence: int | None = None
+
     parts = _ENTRY_SEPARATOR.split(remainder, maxsplit=1)
-    title = parts[0].strip()
-    anime = parts[1].strip() if len(parts) > 1 else None
+    left = parts[0].strip()
+    right = parts[1].strip() if len(parts) > 1 else None
+
+    if right:
+        theme = _parse_theme_token(right)
+
+        if theme is not None and left:
+            theme_type, sequence = theme
+            anime = left
+            title = f"{anime} - {theme_type}{sequence}"
+
+            return RankingEntry(
+                rank=rank if rank is not None else fallback_rank,
+                title=title,
+                anime=anime,
+                theme_type=theme_type,
+                sequence=sequence,
+            )
+
+        title = left
+        anime = right
+
+    else:
+        trailing = _parse_trailing_theme(remainder)
+
+        if trailing is not None:
+            anime, theme_type, sequence = trailing
+            title = f"{anime} - {theme_type}{sequence}"
+
+            return RankingEntry(
+                rank=rank if rank is not None else fallback_rank,
+                title=title,
+                anime=anime,
+                theme_type=theme_type,
+                sequence=sequence,
+            )
+
+        title = remainder
+        anime = None
 
     if not title:
         raise ValueError("missing title")
@@ -64,6 +164,8 @@ def _parse_line(line: str, fallback_rank: int) -> RankingEntry | None:
         rank=rank if rank is not None else fallback_rank,
         title=title,
         anime=anime,
+        theme_type=theme_type,
+        sequence=sequence,
     )
 
 
