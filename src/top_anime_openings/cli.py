@@ -16,6 +16,7 @@ from top_anime_openings.download import default_media_cache_root, download_lockf
 from top_anime_openings.errors import (
     AnimeThemesError,
     DownloadError,
+    HighlightError,
     MediaValidationError,
     RenderError,
     SourceNotFoundError,
@@ -30,6 +31,7 @@ from top_anime_openings.lockfile import (
     read_lockfile,
     write_lockfile,
 )
+from top_anime_openings.make import make_ranking
 from top_anime_openings.models import OutputConfig, Ranking
 from top_anime_openings.pipeline import render_lockfile, render_ranking
 from top_anime_openings.ratelimit import TokenBucketRateLimiter
@@ -549,6 +551,207 @@ def highlight_show(path: Path) -> None:
 
         for warning in highlight.warnings:
             console.print(f"[yellow]#{entry.rank} WARN[/] {warning}")
+
+
+@app.command()
+def make(
+    path: Path,
+    accept_animethemes_terms: bool = typer.Option(
+        False,
+        "--accept-animethemes-terms",
+        help="Accept AnimeThemes provider terms for one-shot resolution and download.",
+    ),
+    output: Path = typer.Option(
+        Path("output") / "tao.mp4",
+        "--output",
+        "-o",
+        help="Output video path.",
+    ),
+    lockfile: Path | None = typer.Option(
+        None,
+        "--lockfile",
+        "-l",
+        help="Lockfile path. Defaults to <output-stem>.lock.json beside the output.",
+    ),
+    first: int = typer.Option(
+        10,
+        "--first",
+        min=1,
+        max=100,
+        help="Number of candidates to request per search query.",
+    ),
+    best_guess: bool = typer.Option(
+        False,
+        "--best-guess",
+        help="Accept ambiguous or low-confidence matches with warnings instead of failing.",
+    ),
+    min_score: float = typer.Option(
+        0.65,
+        "--min-score",
+        min=0.0,
+        max=1.0,
+        help="Minimum automatic acceptance score.",
+    ),
+    include_audio: bool = typer.Option(
+        False,
+        "--include-audio",
+        help="Also download separate audio files when available.",
+    ),
+    force_download: bool = typer.Option(
+        False,
+        "--force-download",
+        help="Ignore media cache and re-download media.",
+    ),
+    force_highlight: bool = typer.Option(
+        False,
+        "--force-highlight",
+        help="Recompute highlights even if cached/manual highlights exist.",
+    ),
+    excerpt_seconds: float = typer.Option(
+        15.0,
+        "--excerpt-seconds",
+        min=1.0,
+        max=90.0,
+        help="Excerpt duration for highlight detection.",
+    ),
+    cache_dir: Path | None = typer.Option(
+        None,
+        "--cache-dir",
+        help="Override cache directory root.",
+    ),
+    no_verify_media: bool = typer.Option(
+        False,
+        "--no-verify-media",
+        help="Skip ffprobe validation after download.",
+    ),
+    transition: Annotated[
+        str | None,
+        typer.Option(
+            "--transition",
+            help="Transition mode: none, fade, crossfade. Default: fade.",
+        ),
+    ] = None,
+    transition_duration: Annotated[
+        float | None,
+        typer.Option(
+            "--transition-duration",
+            help="Transition duration in seconds. Default: 0.5.",
+        ),
+    ] = None,
+) -> None:
+    """Resolve, download, highlight and render a ranking in one command."""
+    if not accept_animethemes_terms:
+        console.print(
+            "[red]TERMS[/] AnimeThemes one-shot make is opt-in. "
+            "Re-run with --accept-animethemes-terms."
+        )
+        raise typer.Exit(code=3)
+
+    if not path.exists():
+        console.print(f"[red]MISSING[/] file: {path}")
+        raise typer.Exit(code=2)
+
+    if not path.is_file():
+        console.print(f"[red]INVALID[/] not a file: {path}")
+        raise typer.Exit(code=2)
+
+    try:
+        ranking = _load_ranking(path)
+    except ValidationError as exc:
+        console.print("[red]INVALID[/] ranking schema")
+        for error in exc.errors():
+            loc = ".".join(str(part) for part in error["loc"])
+            console.print(f"  {loc}: {error['msg']}")
+        raise typer.Exit(code=2) from exc
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        console.print(f"[red]ERROR[/] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    output_path = output.expanduser().resolve()
+
+    ranking = ranking.model_copy(
+        update={
+            "output": _apply_transition_override(
+                ranking.output,
+                transition,
+                transition_duration,
+            )
+        }
+    )
+
+    try:
+        report = make_ranking(
+            ranking,
+            output_path,
+            ranking_path=path,
+            lockfile_path=lockfile,
+            first=first,
+            best_guess=best_guess,
+            min_score=min_score,
+            include_audio=include_audio,
+            force_download=force_download,
+            force_highlight=force_highlight,
+            excerpt_seconds=excerpt_seconds,
+            cache_dir=cache_dir,
+            verify_media=not no_verify_media,
+        )
+    except AnimeThemesError as exc:
+        console.print(f"[red]PROVIDER[/] {exc}")
+        raise typer.Exit(code=3) from exc
+    except SourceNotFoundError as exc:
+        console.print(f"[red]SOURCE[/] {exc}")
+        raise typer.Exit(code=4) from exc
+    except HighlightError as exc:
+        console.print(f"[red]HIGHLIGHT[/] {exc}")
+        raise typer.Exit(code=5) from exc
+    except (DownloadError, MediaValidationError, FFprobeError, OSError) as exc:
+        console.print(f"[red]DOWNLOAD[/] {exc}")
+        raise typer.Exit(code=4) from exc
+    except RenderError as exc:
+        console.print(f"[red]RENDER[/] {exc}")
+        raise typer.Exit(code=5) from exc
+    except (ValueError, UnicodeDecodeError) as exc:
+        console.print(f"[red]ERROR[/] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    report_path = output_path.parent / f"{output_path.stem}.make-report.json"
+    report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    for stage in report.stages:
+        colors = {
+            "ok": "green",
+            "failed": "red",
+            "skipped": "yellow",
+        }
+        detail = f" - {stage.detail}" if stage.detail else ""
+        duration = f" ({stage.duration_seconds:.2f}s)" if stage.duration_seconds is not None else ""
+        console.print(
+            f"[{colors[stage.status]}]{stage.status.upper()}[/] {stage.name}{detail}{duration}"
+        )
+
+    failed_resolve = next(
+        (stage for stage in report.stages if stage.name == "resolve" and stage.status == "failed"),
+        None,
+    )
+
+    if failed_resolve is not None:
+        console.print(f"[red]RESOLVE[/] {failed_resolve.detail}")
+        console.print(f"[red]REPORT[/] {report_path}")
+        raise typer.Exit(code=3)
+
+    console.print(f"[green]OK[/] made {report.entries_rendered}/{report.resolved_total} entries")
+    console.print(f"[green]OUTPUT[/] {report.output_path}")
+    console.print(f"[green]LOCKFILE[/] {report.lockfile_path}")
+    console.print(f"[green]REPORT[/] {report_path}")
+
+    if report.render_report is not None:
+        for warning in report.render_report.warnings:
+            console.print(f"[yellow]WARN[/] {warning}")
+
+    for warning in report.warnings:
+        if report.render_report is not None and warning in report.render_report.warnings:
+            continue
+        console.print(f"[yellow]WARN[/] {warning}")
 
 
 @app.command()
