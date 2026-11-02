@@ -38,6 +38,8 @@ Implemented:
 - manual highlight override via `tao highlight set`;
 - rendering directly from AnimeThemes lockfiles with per-segment highlights;
 - render transitions: `none`, `fade`, `crossfade`;
+- default transition mode `fade` with 0.5 second duration;
+- CFR output enforcement to reduce concat FPS drift;
 - one-shot `tao make` command orchestrating resolve, download, highlight and render;
 - aggregate make report JSON;
 - opt-in AnimeThemes terms acceptance;
