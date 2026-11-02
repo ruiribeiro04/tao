@@ -55,3 +55,6 @@ Thumbs.db
 
 # Generated tao lockfiles may contain provider media links
 *.lock.json
+
+# Generated tao make reports
+*.make-report.json
