@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 from rich.progress import BarColumn, TaskProgressColumn, TextColumn, TimeElapsedColumn
@@ -13,7 +14,7 @@ from rich.progress import Progress as ProgressBar
 
 from top_anime_openings import __version__, settings
 from top_anime_openings.cache import cache_root
-from top_anime_openings.errors import TaoError
+from top_anime_openings.errors import InputError, TaoError
 from top_anime_openings.ffmpeg import ffmpeg_exe, run_ffmpeg
 from top_anime_openings.lockfile import (
     Lockfile,
@@ -24,9 +25,10 @@ from top_anime_openings.lockfile import (
     write_lockfile,
 )
 from top_anime_openings.make import Progress, make_video
-from top_anime_openings.models import OutputConfig, TransitionMode
+from top_anime_openings.models import OutputConfig, StyleFile, TransitionMode
+from top_anime_openings.overlay import font_files
 from top_anime_openings.resolve import Resolver
-from top_anime_openings.text import load_ranking
+from top_anime_openings.text import format_validation_error, load_ranking
 from top_anime_openings.web.server import DEFAULT_PORT, serve
 
 TERMS_URL = "https://animethemes.moe/about/terms-of-service"
@@ -202,11 +204,16 @@ def make(
     transition: Annotated[
         TransitionMode | None, typer.Option(help="How openings follow each other.")
     ] = None,
+    style: Annotated[
+        Path | None, typer.Option("--style", help="A look exported from the app.")
+    ] = None,
     cache_dir: CacheDir = None,
 ) -> None:
     """Make the video in one go."""
     cache = cache_root(cache_dir)
     try:
+        # Read first, so that a mistake in it shows before anything is downloaded.
+        look = _read_style(style) if style else None
         if is_lockfile(path):
             lockfile = read_lockfile(path)
             if any(entry.source is None for entry in lockfile.entries):
@@ -225,6 +232,8 @@ def make(
             lockfile.entries = [entry for entry in lockfile.entries if entry.usable]
             if not lockfile.entries:
                 raise _fail("None of the openings was found.", EXIT_UNSURE)
+        if look:
+            lockfile.output = look.apply(lockfile.output)
         lockfile.output = _override(lockfile.output, seconds, full, countdown, height, transition)
 
         columns = (
@@ -251,6 +260,18 @@ def make(
         console.print(f"[yellow]Left out:[/] #{rank} ({SKIPPED[reason]})")
     minutes, rest = divmod(round(result.duration), 60)
     console.print(f"[green]Done:[/] {escape(str(result.output))} ({minutes}:{rest:02d})")
+
+
+def _read_style(path: Path) -> StyleFile:
+    try:
+        look = StyleFile.model_validate_json(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise InputError(f"Cannot read {path}: {exc.strerror or exc}") from exc
+    except (ValidationError, UnicodeDecodeError) as exc:
+        detail = format_validation_error(exc) if isinstance(exc, ValidationError) else str(exc)
+        raise InputError(f"{path.name}: {detail}") from exc
+    font_files(look.style)
+    return look
 
 
 def _override(

@@ -5,6 +5,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A builder for the look of the video, opened with "Customise the look": what is written and how, place and background, the card between openings, the title at the start, number one and a progress line. Its tabs follow the moments of the video, and a preview shows exactly what will be rendered.
+- A timeline that edits movements with keyframes: place, size, rotation, visibility and blur, for all lines together or one at a time.
+- Six ready-made looks, undo and redo, looks saved by name or to a file, and fonts of your own.
+- `tao make --style` uses a look exported from the app.
+
+### Fixed
+
+- The card shown between steps of the page was black instead of coloured.
+
 ## [1.0.0] - 2026-12-23
 
 First complete version.

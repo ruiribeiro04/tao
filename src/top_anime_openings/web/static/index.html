@@ -7,6 +7,7 @@
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="preload" href="/fonts/DelaGothicOne-Regular.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/builder.css">
   <script type="module" src="/static/app.js"></script>
 </head>
 <body data-step="write">
@@ -62,13 +63,68 @@
             <label><input type="radio" name="height" value="720"><span data-t="quality720"></span></label>
           </fieldset>
         </div>
+        <p class="note look-note" id="look-note" hidden>
+          <span data-t="customised"></span>
+          <button type="button" class="link" id="plain-look" data-t="plainLook"></button>
+        </p>
         <p class="problem" id="check-problem" role="alert" hidden></p>
         <div class="actions">
           <button type="submit" class="primary" id="make" data-t="make"></button>
           <button type="button" class="link" data-go="write" data-t="backToList"></button>
+          <button type="button" class="link" id="customise" data-t="customise"></button>
           <span id="total" class="note"></span>
         </div>
       </form>
+    </section>
+
+    <section id="builder" aria-labelledby="builder-title" hidden>
+      <div class="builder-head">
+        <h1 id="builder-title" tabindex="-1" data-t="builderTitle"></h1>
+        <div class="builder-tools">
+          <button type="button" class="link" id="undo" data-t="b_undo" disabled></button>
+          <button type="button" class="link" id="redo" data-t="b_redo" disabled></button>
+          <button type="button" class="link" id="reset-look" data-t="b_resetAll"></button>
+          <button type="button" class="link" id="builder-language"></button>
+          <button type="button" class="primary" data-go="check" data-t="b_done"></button>
+        </div>
+      </div>
+      <fieldset id="moments"></fieldset>
+      <div class="builder-columns">
+        <div class="stage">
+          <div class="room">
+            <div id="screen">
+              <img id="still" hidden>
+              <video id="motion" muted playsinline hidden></video>
+              <div id="guide-v" class="guide" hidden></div>
+              <div id="guide-h" class="guide" hidden></div>
+              <div id="handle" tabindex="0" role="button" hidden></div>
+              <p id="screen-status" role="status" hidden></p>
+            </div>
+          </div>
+          <div class="transport">
+            <button type="button" class="small" id="play"></button>
+            <label class="pick"><span data-t="b_sample"></span><select id="sample"></select></label>
+            <button type="button" class="link" id="compare" aria-pressed="false" data-t="b_compare"></button>
+            <p class="hint" id="preview-note" role="status"></p>
+          </div>
+          <div id="timeline" hidden>
+            <div class="scrubber">
+              <output id="readout" for="scrub"></output>
+              <input type="range" id="scrub" step="0.01" data-label="b_time">
+            </div>
+            <ol id="tracks"></ol>
+            <div class="key-actions">
+              <button type="button" class="link" id="lines"></button>
+              <button type="button" class="link" id="add-key" data-t="b_addKey"></button>
+              <button type="button" class="link" id="delete-key" data-t="b_deleteKey"></button>
+              <button type="button" class="link" id="own-motion" data-t="b_makeOwn" hidden></button>
+              <button type="button" class="link" id="follow-motion" data-t="b_follow" hidden></button>
+              <span class="hint" data-t="b_timelineHelp"></span>
+            </div>
+          </div>
+        </div>
+        <div id="panel"></div>
+      </div>
     </section>
 
     <section id="work" aria-labelledby="work-title" hidden>

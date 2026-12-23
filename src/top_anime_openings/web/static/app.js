@@ -1,3 +1,4 @@
+import { createBuilder } from "./builder.js";
 import { language, switchLanguage, t } from "./strings.js";
 
 const $ = (id) => document.getElementById(id);
@@ -82,7 +83,7 @@ function formatTime(seconds) {
 
 // --- moving between steps --------------------------------------------------
 
-const STEPS = ["write", "check", "work", "done", "failed"];
+const STEPS = ["write", "check", "builder", "work", "done", "failed"];
 // Where the camera goes through each number: a spot inside its stroke.
 const CARDS = {
   check: { number: "2", x: 0.02, y: -0.07 },
@@ -94,6 +95,7 @@ function go(step) {
   const from = document.body.dataset.step;
   for (const name of STEPS) $(name).hidden = name !== step;
   document.body.dataset.step = step;
+  if (from === "builder" && step !== "builder") builder.close();
   // After a reload, everything past the list continues at the choices.
   sessionStorage.setItem("tao-step", step === "write" ? "write" : "check");
   if (step !== "done") {
@@ -118,7 +120,9 @@ function flyThrough({ number, x, y }, from) {
   const colour = from === "write" ? "var(--sun)" : "var(--black)";
   svg.innerHTML = `<mask id="hole"><rect width="100%" height="100%" fill="#fff"/>
     <text fill="#000">${number}</text></mask>
-    <rect width="100%" height="100%" mask="url(#hole)" style="fill:${colour}"/>`;
+    <rect width="100%" height="100%" mask="url(#hole)"/>`;
+  // The content security policy refuses style attributes, so the colour is set from here.
+  svg.lastElementChild.style.fill = colour;
   document.body.append(svg);
   const text = svg.querySelector("text");
   text.setAttribute("font-size", size);
@@ -514,6 +518,50 @@ function drawTotal() {
 
 // --- 3: making the video ---------------------------------------------------
 
+/** The choices of the check step, as the server wants them. */
+function settings() {
+  const height = Number(chosen("height"));
+  const seconds = chosen("seconds");
+  return {
+    title: $("title").value.trim() || t("defaultTitle"),
+    output: {
+      height,
+      width: (height * 16) / 9,
+      excerpt_seconds: seconds === "full" ? null : Number(seconds),
+      countdown: chosen("order") === "down",
+    },
+  };
+}
+
+function sent(entry, index) {
+  return {
+    rank: index + 1,
+    title: entry.wanted.title,
+    anime: entry.wanted.anime,
+    source: entry.source ?? null,
+    opening: entry.opening ?? null,
+    // Lets the program look for the same song elsewhere if a video is missing.
+    alternatives: entry.alternatives ?? [],
+    start: entry.start,
+    status: "ok",
+  };
+}
+
+const builder = createBuilder({
+  h,
+  api,
+  explain,
+  project: () => ({
+    ...settings(),
+    entries: entries.map((entry, index) => ({ ...sent(entry, index), alternatives: [] })),
+  }),
+  changed: () => ($("look-note").hidden = !builder.custom()),
+  setTitle: (title) => {
+    $("title").value = title;
+    remember();
+  },
+});
+
 async function make(event) {
   event?.preventDefault();
   const open = entries.filter((entry) => entry.status === "missing");
@@ -522,30 +570,10 @@ async function make(event) {
     setProblem("check-problem", !entries.length ? t("emptyList") : open.length ? t("stillMissing", { ranks }) : t("stillSearching"));
     return;
   }
-  const height = Number(chosen("height"));
-  const seconds = chosen("seconds");
-  const project = {
-    title: $("title").value.trim() || t("defaultTitle"),
-    output: {
-      height,
-      width: (height * 16) / 9,
-      excerpt_seconds: seconds === "full" ? null : Number(seconds),
-      countdown: chosen("order") === "down",
-    },
-    entries: entries.map((entry, index) => ({
-      rank: index + 1,
-      title: entry.wanted.title,
-      anime: entry.wanted.anime,
-      source: entry.source ?? null,
-      opening: entry.opening ?? null,
-      // Lets the program look for the same song elsewhere if a video is missing.
-      alternatives: entry.alternatives ?? [],
-      start: entry.start,
-      status: "ok",
-    })),
-  };
   $("make").setAttribute("aria-busy", "true");
   try {
+    const { title, output } = settings();
+    const project = { title, output: { ...output, ...(await builder.output()) }, entries: entries.map(sent) };
     await api("/api/make", { body: project });
   } catch (error) {
     if (error.code === "terms") {
@@ -653,16 +681,26 @@ function translate() {
   for (const element of document.querySelectorAll("[data-t]")) {
     element.textContent = t(element.dataset.t);
   }
-  $("language").textContent = t("language");
-  $("language").lang = language() === "pt" ? "en" : "pt";
+  for (const element of document.querySelectorAll("[data-label]")) {
+    element.setAttribute("aria-label", t(element.dataset.label));
+  }
+  // The builder hides the header to make room, so it has a button of its own.
+  for (const button of [$("language"), $("builder-language")]) {
+    button.textContent = t("language");
+    button.lang = language() === "pt" ? "en" : "pt";
+  }
   $("list").placeholder = t("placeholder");
+  $("look-note").hidden = !builder.custom();
+  builder.translate();
   if (entries.length) drawEntries();
 }
 
-$("language").addEventListener("click", () => {
-  switchLanguage();
-  translate();
-});
+for (const button of [$("language"), $("builder-language")]) {
+  button.addEventListener("click", () => {
+    switchLanguage();
+    translate();
+  });
+}
 $("list-form").addEventListener("submit", startSearch);
 $("list").addEventListener("input", () => setList($("list").value));
 $("list").addEventListener("scroll", () => ($("gutter").scrollTop = $("list").scrollTop));
@@ -682,6 +720,14 @@ $("list-file").addEventListener("change", async (event) => {
 });
 $("options").addEventListener("submit", make);
 $("options").addEventListener("change", drawTotal);
+$("customise").addEventListener("click", () => {
+  go("builder");
+  builder.open();
+});
+$("plain-look").addEventListener("click", () => {
+  builder.reset();
+  $("customise").focus();
+});
 $("cancel").addEventListener("click", () => api("/api/job/cancel").catch(() => {}));
 $("retry").addEventListener("click", () => make());
 $("folder").addEventListener("click", () => api("/api/folder").catch(() => {}));

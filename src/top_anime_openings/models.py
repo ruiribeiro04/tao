@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+from top_anime_openings.style import Style
 
 TransitionMode = Literal["number", "fade", "crossfade", "none"]
 ThemeType = Literal["OP", "ED", "IN"]
@@ -28,12 +37,28 @@ class OutputConfig(BaseModel):
     excerpt_seconds: float | None = Field(default=15.0, ge=1, le=600)
     # True plays the last position first and number one at the end.
     countdown: bool = False
+    style: Style = Field(default_factory=Style)
 
     @model_validator(mode="after")
     def _landscape(self) -> Self:
         if self.width * 3 < self.height * 4:
             raise ValueError("the picture must be at least as wide as 4:3")
         return self
+
+
+class StyleFile(BaseModel):
+    """A look saved from the builder, with the settings of the output it goes with."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    style: Style = Field(default_factory=Style)
+    transition_mode: TransitionMode | None = None
+    transition_duration: float | None = Field(default=None, ge=0, le=5)
+    intro_seconds: float | None = Field(default=None, ge=0, le=30)
+
+    def apply(self, output: OutputConfig) -> OutputConfig:
+        changes = {name: value for name, value in self if value is not None}
+        return output.model_copy(update=changes)
 
 
 class RankingEntry(BaseModel):

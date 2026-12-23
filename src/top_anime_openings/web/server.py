@@ -32,14 +32,17 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from top_anime_openings import __version__, settings
+from top_anime_openings import __version__, fonts, overlay, settings
 from top_anime_openings.cache import cache_root, prune
 from top_anime_openings.errors import CancelledError, InputError, TaoError, VideoGoneError
 from top_anime_openings.ffmpeg import probe
 from top_anime_openings.lockfile import Lockfile
 from top_anime_openings.make import Progress, make_video
-from top_anime_openings.models import RankingEntry
+from top_anime_openings.models import RankingEntry, StyleFile
+from top_anime_openings.presets import PRESETS
+from top_anime_openings.preview import Previewer, PreviewRequest
 from top_anime_openings.resolve import Resolver
+from top_anime_openings.style import Style
 from top_anime_openings.text import format_validation_error, parse_ranking_text
 
 log = logging.getLogger(__name__)
@@ -155,11 +158,25 @@ def open_folder(path: Path) -> None:
         )
 
 
+async def _limited_body(request: Request, limit: int) -> bytes:
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise InputError("This file is too large.")
+    return bytes(body)
+
+
+def _font(font: fonts.Font) -> dict[str, Any]:
+    return {"id": font.id, "name": font.name, "bundled": font.bundled}
+
+
 class TaoApp:
     def __init__(self, cache_dir: Path, output_dir: Path, resolver: Resolver | None = None) -> None:
         self.cache_dir = cache_dir
         self.output_dir = output_dir
         self.uploads = cache_dir / "uploads"
+        self.previewer = Previewer(cache_dir, self.uploads)
         self.resolver = resolver or Resolver(cache_dir)
         self.job = Job()
         self._lock = threading.Lock()
@@ -218,10 +235,54 @@ class TaoApp:
             raise
         return JSONResponse({"source": path.name})
 
+    # --- the look ---------------------------------------------------------
+
+    async def style_options(self, request: Request) -> Response:
+        return JSONResponse(
+            {
+                "default": Style().model_dump(),
+                "presets": {name: preset.model_dump() for name, preset in PRESETS.items()},
+                "schema": Style.model_json_schema(),
+            }
+        )
+
+    async def check_style(self, request: Request) -> Response:
+        """Read a style file, so that the page only ever works with valid ones."""
+        look = StyleFile.model_validate_json(await _limited_body(request, 100_000))
+        overlay.font_files(look.style)
+        return JSONResponse(look.model_dump())
+
+    async def list_fonts(self, request: Request) -> Response:
+        found = await run_in_threadpool(fonts.available)
+        return JSONResponse([_font(font) for font in found])
+
+    async def add_font(self, request: Request) -> Response:
+        if Path(request.query_params.get("name", "")).suffix.lower() not in {".ttf", ".otf"}:
+            raise InputError("This file is not a TrueType or OpenType font.")
+        data = await _limited_body(request, fonts.MAX_FONT_BYTES)
+        return JSONResponse(_font(await run_in_threadpool(fonts.install, data)))
+
+    async def preview(self, request: Request) -> Response:
+        wanted = PreviewRequest.model_validate_json(await _limited_body(request, 1_000_000))
+        cancel = self.previewer.claim(wanted.channel)
+        try:
+            result = await run_in_threadpool(self.previewer.render, wanted, cancel)
+        except CancelledError:
+            return JSONResponse({"error": "superseded"}, status_code=409)
+        return JSONResponse(result)
+
+    async def preview_file(self, request: Request) -> Response:
+        path = self.previewer.file(request.path_params["name"])
+        if path is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return FileResponse(path)
+
     # --- making the video -------------------------------------------------
 
     async def make(self, request: Request) -> Response:
         lockfile = Lockfile.model_validate_json(await request.body())
+        # A font that is gone is better reported now than after the downloads.
+        overlay.font_files(lockfile.output.style)
         for entry in lockfile.entries:
             if entry.source is None:
                 self._require_terms()
@@ -302,7 +363,9 @@ class TaoApp:
         @asynccontextmanager
         async def lifespan(app: Starlette) -> AsyncIterator[None]:
             await run_in_threadpool(prune, self.cache_dir)
+            await run_in_threadpool(self.previewer.clear)
             yield
+            await run_in_threadpool(self.previewer.clear)
             self.job.cancel.set()
             self.resolver.close()
 
@@ -329,6 +392,12 @@ class TaoApp:
                 post("/api/resolve", self.resolve),
                 post("/api/search", self.search),
                 post("/api/upload", self.upload, "PUT"),
+                Route("/api/style", self.style_options),
+                post("/api/style/check", self.check_style),
+                Route("/api/fonts", self.list_fonts),
+                post("/api/fonts", self.add_font, "PUT"),
+                post("/api/preview", self.preview),
+                Route("/api/preview/{name}", self.preview_file),
                 post("/api/make", self.make),
                 Route("/api/job", self.job_status),
                 post("/api/job/cancel", self.cancel),

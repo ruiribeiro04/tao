@@ -21,5 +21,10 @@ def accept_terms() -> None:
     write_json(_settings_path(), {"terms_accepted": True})
 
 
+def fonts_dir() -> Path:
+    """Where the fonts the user adds are kept."""
+    return _settings_path().parent / "fonts"
+
+
 def default_output_dir() -> Path:
     return user_videos_path() / "tao"

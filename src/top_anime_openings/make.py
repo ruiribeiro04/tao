@@ -29,7 +29,7 @@ from top_anime_openings.errors import (
 )
 from top_anime_openings.highlight import find_highlight
 from top_anime_openings.lockfile import Lockfile, Opening, ResolvedEntry
-from top_anime_openings.models import OutputConfig
+from top_anime_openings.models import OutputConfig, TransitionMode
 
 Stage = Literal["download", "render", "join"]
 MIN_CLIP_SECONDS = 1.0
@@ -240,17 +240,15 @@ def _plan(
     )
 
 
-def _intro_shots(clips: list[_Clip], duration: float, countdown: bool) -> list[ffmpeg.Shot]:
+def _intro_shots(
+    clips: list[_Clip], duration: float, countdown: bool, cuts: int | None = None
+) -> list[ffmpeg.Shot]:
     """Pick moments of the openings, keeping number one a secret in a countdown."""
     shown = [clip for clip in clips if clip.entry.rank != 1 or not countdown] or clips
-    # Two cuts per second at most: faster full-screen changes can trigger seizures.
-    count = max(1, min(int(duration * 2), 3 * len(shown)))
-    shots = []
-    for index in range(count):
-        clip = shown[index % len(shown)]
-        moment = (0.3, 0.55, 0.8)[index // len(shown)]
-        shots.append(ffmpeg.Shot(clip.source, clip.source_duration * moment, clip.color))
-    return shots
+    return [
+        ffmpeg.Shot(shown[index].source, shown[index].source_duration * moment, shown[index].color)
+        for index, moment in ffmpeg.intro_moments(len(shown), duration, cuts)
+    ]
 
 
 def _common_fps(clips: list[_Clip]) -> int:
@@ -263,21 +261,22 @@ def _common_fps(clips: list[_Clip]) -> int:
     return votes.most_common(1)[0][0] if votes else 24
 
 
-def _details(opening: Opening) -> list[str]:
+def _details(opening: Opening) -> tuple[list[str], str | None, str]:
+    """The studios, the season and the type of an opening, as written on screen."""
     season = f"{opening.season.capitalize()} " if opening.season else ""
-    return [
-        *opening.studios[:2],
-        f"{season}{opening.year}" if opening.year else "",
+    return (
+        opening.studios[:2],
+        f"{season}{opening.year}" if opening.year else None,
         f"{opening.theme_type}{opening.sequence}",
-    ]
+    )
 
 
-def _caption(entry: ResolvedEntry) -> overlay.Caption:
+def caption_of(entry: ResolvedEntry) -> overlay.Caption:
     opening = entry.opening
     if opening is None:
         return overlay.Caption(entry.rank, entry.title, entry.anime)
     return overlay.Caption(
-        entry.rank, opening.song, opening.anime, opening.artists, _details(opening)
+        entry.rank, opening.song, opening.anime, opening.artists, *_details(opening)
     )
 
 
@@ -325,7 +324,7 @@ def _make(
         work_dir = Path(directory)
         fonts = work_dir / ffmpeg.FONTS_DIR
         fonts.mkdir()
-        for font in overlay.font_files():
+        for font in overlay.font_files(output.style):
             shutil.copy(font, fonts)
 
         clips: list[_Clip] = []
@@ -352,6 +351,20 @@ def _make(
     return MakeResult(output=destination, duration=duration, entries=len(clips), skipped=skipped)
 
 
+def transition(
+    output: OutputConfig, durations: list[float], fps: int
+) -> tuple[TransitionMode, float]:
+    """How parts of these lengths follow each other, and for how long they blend."""
+    mode = output.transition_mode
+    length = min(output.transition_duration, min(durations) / 3)
+    if mode == "crossfade":
+        length = ffmpeg.frame_exact(length, fps)
+    if length < 0.05 or (mode == "crossfade" and len(durations) == 1):
+        length = 0.0
+        mode = "number" if mode == "number" else "none"
+    return mode, length
+
+
 def _render(
     title: str,
     clips: list[_Clip],
@@ -364,23 +377,27 @@ def _render(
 ) -> float:
     intro = ffmpeg.frame_exact(output.intro_seconds, fps) if output.intro_seconds > 0 else 0.0
     durations = ([intro] if intro else []) + [clip.duration for clip in clips]
-    mode = output.transition_mode
-    length = min(output.transition_duration, min(durations) / 3)
-    if mode == "crossfade":
-        length = ffmpeg.frame_exact(length, fps)
-    if length < 0.05 or (mode == "crossfade" and len(durations) == 1):
-        length = 0.0
-        mode = "number" if mode == "number" else "none"
+    mode, length = transition(output, durations, fps)
     fade = length if mode == "fade" else 0.0
     # Even hard cuts get a few milliseconds, or the sound clicks.
     audio_fade = {"crossfade": 0.0, "fade": length, "none": 0.03}.get(mode, 0.08)
     ending = min(0.8, clips[-1].duration / 3)
 
+    style = output.style
+    for index, clip in enumerate(clips):
+        clip.color = style.accent(index, clip.color)
+
     names: list[Path] = []
     if intro:
         (work_dir / "intro.ass").write_text(
             overlay.intro_overlay(
-                title, width=output.width, height=output.height, fps=fps, duration=intro
+                title,
+                width=output.width,
+                height=output.height,
+                fps=fps,
+                duration=intro,
+                style=style,
+                color=clips[0].color,
             ),
             encoding="utf-8",
         )
@@ -390,16 +407,18 @@ def _render(
             output,
             fps=fps,
             duration=intro,
-            shots=_intro_shots(clips, intro, output.countdown),
+            shots=_intro_shots(clips, intro, output.countdown, style.intro.cuts),
             music=(clips[0].source, clips[0].start) if clips[0].has_audio else None,
             overlay="intro.ass",
             work_dir=work_dir,
             video_fade=(0.0, fade),
             cancel=cancel,
+            treatment=style.intro.treatment,
+            brightness=style.intro.brightness,
         )
 
     # Before number one the last positions roll by, if this is a countdown.
-    roll_from = min(overlay.ROLL_LENGTH, clips[0].entry.rank) if len(clips) > 2 else None
+    roll_from = min(style.card.roll_length, clips[0].entry.rank) if len(clips) > 2 else None
     seconds = [0.0] * len(clips)
     total_seconds = sum(clip.duration for clip in clips)
 
@@ -409,7 +428,7 @@ def _render(
         path = work_dir / f"clip{index:03d}.mov"
         path.with_suffix(".ass").write_text(
             overlay.clip_overlay(
-                _caption(clip.entry),
+                caption_of(clip.entry),
                 width=output.width,
                 height=output.height,
                 fps=fps,
@@ -417,6 +436,7 @@ def _render(
                 color=clip.color,
                 card=mode == "number",
                 roll_from=roll_from if clip.entry.rank == 1 and last else None,
+                style=style,
             ),
             encoding="utf-8",
         )

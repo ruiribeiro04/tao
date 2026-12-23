@@ -163,6 +163,25 @@ def _fades(kind: str, duration: float, fade_in: float, fade_out: float) -> list[
     return filters
 
 
+def picture_filters(output: OutputConfig, fps: int) -> list[str]:
+    """Fit a source into the picture of the video, ready for drawing over."""
+    size = f"{output.width}:{output.height}"
+    return [
+        "setpts=PTS-STARTPTS",
+        f"scale={size}:force_original_aspect_ratio=decrease:flags=lanczos",
+        f"pad={size}:(ow-iw)/2:(oh-ih)/2:black",
+        "setsar=1",
+        TV_COLORS,
+        f"fps={fps}",
+        "tpad=stop_mode=clone:stop_duration=2",
+    ]
+
+
+def fades(duration: float, fade_in: float, fade_out: float) -> list[str]:
+    """The fades of the picture at both ends of a clip."""
+    return _fades("fade", duration, fade_in, fade_out)
+
+
 def render_clip(
     source: Path,
     destination: Path,
@@ -184,19 +203,12 @@ def render_clip(
     Clips keep lossless audio and exactly equal audio and video lengths, so that
     joining them does not re-encode the picture or drift out of sync.
     """
-    size = f"{output.width}:{output.height}"
     video = [
-        "setpts=PTS-STARTPTS",
-        f"scale={size}:force_original_aspect_ratio=decrease:flags=lanczos",
-        f"pad={size}:(ow-iw)/2:(oh-ih)/2:black",
-        "setsar=1",
-        TV_COLORS,
-        f"fps={fps}",
-        "tpad=stop_mode=clone:stop_duration=2",
+        *picture_filters(output, fps),
         f"trim=end_frame={round(duration * fps)}",
         # Relative names: Windows drive letters clash with ffmpeg's filter syntax.
         f"ass={overlay}:fontsdir={FONTS_DIR}",
-        *_fades("fade", duration, *video_fade),
+        *fades(duration, *video_fade),
     ]
     audio = [
         *(["asetpts=PTS-STARTPTS", "loudnorm=I=-14:TP=-1.5:LRA=11"] if has_audio else []),
@@ -226,13 +238,41 @@ class Shot:
     color: str
 
 
-def _two_tone(color: str) -> str:
-    """Print the picture in one colour, dark enough for white type on top."""
+def _treatment(treatment: str, color: str, brightness: float) -> str:
+    """What is done to the pictures of the intro so that the title can be read."""
+    if treatment == "dimmed":
+        curves = ":".join(f"{name}='val*{brightness * 0.7:.3f}'" for name in "rgb")
+        return f"format=rgb24,lutrgb={curves}"
     channels = zip("rgb", (int(color[i : i + 2], 16) for i in (0, 2, 4)), strict=True)
+    if treatment == "flat":
+        flat = "".join(f"{round(value * brightness):02X}" for _, value in channels)
+        return f"format=rgb24,drawbox=color=0x{flat}:thickness=fill"
+    # Print the picture in one colour, dark enough for white type on top.
     curves = ":".join(
-        f"{name}='clip((val-24)*1.2,0,255)*{0.8 * value / 255:.3f}'" for name, value in channels
+        f"{name}='clip((val-24)*1.2,0,255)*{brightness * value / 255:.3f}'"
+        for name, value in channels
     )
     return f"format=gray,format=rgb24,lutrgb={curves}"
+
+
+# Moments of an opening worth cutting to, as parts of its length.
+_MOMENTS = (0.3, 0.55, 0.8, 0.42, 0.68, 0.18, 0.74, 0.5)
+
+
+def intro_cuts(frames: int, shots: int) -> list[int]:
+    """The frames at which the shots of the intro start, and the one at which it ends."""
+    return [round(frames * index / shots) for index in range(shots + 1)]
+
+
+def intro_moments(
+    sources: int, duration: float, cuts: int | None = None
+) -> list[tuple[int, float]]:
+    """For each shot of the intro, which source it shows and where from."""
+    # Two cuts per second at most: faster full-screen changes can trigger seizures.
+    count = max(1, min(int(duration * 2), cuts or 3 * sources))
+    return [
+        (index % sources, _MOMENTS[(index // sources) % len(_MOMENTS)]) for index in range(count)
+    ]
 
 
 def render_intro(
@@ -247,14 +287,25 @@ def render_intro(
     work_dir: Path,
     video_fade: tuple[float, float] = (0.0, 0.0),
     cancel: threading.Event | None = None,
+    treatment: str = "two_tone",
+    brightness: float = 0.8,
+    picture_only: Sequence[str] | None = None,
+    still: int | None = None,
 ) -> None:
     """Cut quickly between the openings while their title is on screen.
 
     ``music`` is the video whose sound leads into the first clip, and the second
-    at which that clip starts.
+    at which that clip starts. ``picture_only`` replaces the output settings and
+    leaves the sound out, for previews, and ``still`` draws that one frame.
     """
     frames = round(duration * fps)
-    cuts = [round(frames * index / len(shots)) for index in range(len(shots) + 1)]
+    cuts = intro_cuts(frames, len(shots))
+    offset = []
+    if still is not None:
+        # Only the shot on screen at that frame is read.
+        visible = next(i for i in range(len(shots)) if still < cuts[i + 1])
+        shots, cuts = [shots[visible]], [0, 1]
+        offset = [f"setpts=PTS+{still / fps:.6f}/TB"]
     size = f"{output.width}:{output.height}"
     # Closer than needed, which also cuts off the side bars of older 4:3 openings.
     zoomed = f"{round(output.width * 1.36 / 2) * 2}:{round(output.height * 1.36 / 2) * 2}"
@@ -273,17 +324,22 @@ def render_intro(
         filters.append(
             f"[{index}:v:0]setpts=PTS-STARTPTS,scale={zoomed}:force_original_aspect_ratio=increase,"
             f"crop={size},setsar=1,fps={fps},tpad=stop_mode=clone:stop_duration=2,"
-            f"trim=end_frame={length},{_two_tone(shot.color)}[s{index}]"
+            f"trim=end_frame={length},{_treatment(treatment, shot.color, brightness)}[s{index}]"
         )
     joined = "".join(f"[s{index}]" for index in range(len(shots)))
     video = [
         f"{joined}concat=n={len(shots)}:v=1:a=0",
+        *offset,
         TV_COLORS,
         f"ass={overlay}:fontsdir={FONTS_DIR}",
-        *_fades("fade", duration, *video_fade),
+        *fades(duration, *video_fade),
     ]
     filters.append(f"{','.join(video)}[v]")
 
+    if picture_only is not None:
+        output_args = ["-filter_complex", ";".join(filters), "-map", "[v]", *picture_only]
+        run_ffmpeg([*args, *output_args, str(destination)], cwd=work_dir, cancel=cancel)
+        return
     if music is None:
         args += ["-f", "lavfi", "-i", f"anullsrc=r={SAMPLE_RATE}:cl=stereo"]
         audio = ["anull"]

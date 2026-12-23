@@ -32,6 +32,15 @@ Se o Windows mostrar um aviso azul, clique em **Mais informações** e em **Exec
 
 Falta uma opening? Em **Trocar**, escolha **Usar um vídeo do meu computador**.
 
+### Mudar o aspeto
+
+Não precisa de mexer em nada: o aspeto normal já vem pronto. Se quiser mudar, antes de fazer o vídeo carregue em **Personalizar o aspeto**.
+
+- Escolha um dos aspetos prontos, ou mude cada parte no seu separador: **Início**, **Cartão**, **Legenda**, **Saída** e **1.º lugar**.
+- A imagem grande mostra como vai ficar. Pode arrastar a legenda para outro sítio e carregar em **Ver em movimento**.
+- Na linha do tempo, por baixo da imagem, dois cliques juntam um ponto a um movimento. Em cada ponto escolhe o sítio, o tamanho, a rotação e a visibilidade.
+- **Anular** desfaz a última mudança e **Voltar ao aspeto normal** desfaz todas. Pode guardar os seus aspetos com um nome ou num ficheiro.
+
 O vídeo é para uso pessoal. As músicas e as imagens têm dono, e as [regras do AnimeThemes](https://animethemes.moe/about/terms-of-service) proíbem ganhar dinheiro com elas. Leia também o [aviso legal](DISCLAIMER.md).
 
 ---
@@ -39,6 +48,8 @@ O vídeo é para uso pessoal. As músicas e as imagens têm dono, e as [regras d
 ## English
 
 tao turns a list of anime openings into one video, with the position, song, anime and artist on screen. Download the ZIP, extract it and open the **Iniciar** file for your system. The page has an English button.
+
+**Customise the look**, before making the video, changes what is written, its lettering, colours and place, the card between openings, the title at the start and every movement, with keyframes on a timeline. The preview is rendered exactly like the video. Nothing has to be changed to make a video.
 
 ### Command line
 
@@ -60,6 +71,12 @@ uv run tao make list.lock.json -o top.mp4
 ```
 
 In that file, copy one of the `alternatives` over `opening`, or set `start` to the second at which the excerpt begins.
+
+To use a look saved to a file from the app:
+
+```bash
+uv run tao make list.txt -o top.mp4 --style tao-look.json
+```
 
 `--transition` is `number` (default), `fade`, `crossfade` or `none`. `--skip-missing` leaves out openings that were not found.
 
