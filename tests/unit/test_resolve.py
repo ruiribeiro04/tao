@@ -33,6 +33,19 @@ def test_same_song_name_in_two_anime_asks_the_user(catalog: Catalog) -> None:
     assert {item.anime for item in found.alternatives} == {"Bakuman", "Naruto Shippuuden"}
 
 
+def test_anime_name_alone_picks_its_first_opening(catalog: Catalog) -> None:
+    many = [
+        theme("Sayonara Song", "Sayonara", slug="OP2"),
+        theme("Long Unrelated Title", "Sayonara", slug="OP1"),
+    ]
+    found = catalog(anime={"Sayonara": many}).resolve(entry("Sayonara"))
+    assert found.opening is not None
+    assert (found.opening.sequence, found.note) == (1, "first_of_many")
+
+    only = catalog(anime={"Cowboy Bebop": [theme("Tank!", "Cowboy Bebop")]})
+    assert only.resolve(entry("Cowboy Bebop")).status == "ok"
+
+
 def test_unrelated_results_are_not_presented_as_a_match(catalog: Catalog) -> None:
     found = catalog(themes={"Nada Disto": [theme("Nadja!!", "Ashita no Nadja")]}).resolve(
         entry("Isto Nao Existe - Nada Disto")
@@ -96,6 +109,20 @@ def test_number_picks_that_opening(catalog: Catalog) -> None:
     assert found.status == "ok"
     assert found.opening is not None
     assert found.opening.song == "Song 3"
+
+
+@pytest.mark.parametrize(
+    "text", ["Sayonara Zetsubou Sensei", "Bureteiru - Sayonara Zetsubou Sensei"]
+)
+def test_ending_named_after_its_anime_does_not_win(catalog: Catalog, text: str) -> None:
+    name = "Sayonara Zetsubou Sensei"
+    themes = [
+        theme("Sayonara! Zetsubou Sensei", f"Zan {name}", slug="ED4", year=2009),
+        theme("Hito toshite Jiku ga Bureteiru", name, year=2007),
+    ]
+    found = catalog(themes={name: themes}, anime={name: themes}).resolve(entry(text))
+    assert found.opening is not None
+    assert found.opening.song == "Hito toshite Jiku ga Bureteiru"
 
 
 def test_cleanest_video_is_chosen(catalog: Catalog) -> None:

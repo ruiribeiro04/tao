@@ -28,6 +28,16 @@ class DownloadError(TaoError):
     code = "download"
 
 
+class VideoGoneError(DownloadError):
+    """AnimeThemes lists a video that is not on its server any more."""
+
+    code = "video_gone"
+
+    def __init__(self, message: str, ranks: list[int] | None = None) -> None:
+        super().__init__(message)
+        self.ranks = ranks or []
+
+
 class MediaError(TaoError):
     """A media file is missing or unusable."""
 

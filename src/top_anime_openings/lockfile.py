@@ -13,8 +13,22 @@ from top_anime_openings.text import format_validation_error
 
 MatchStatus = Literal["ok", "check", "missing"]
 MatchNote = Literal[
-    "ambiguous", "uncertain", "counted_across_seasons", "not_an_opening", "not_found"
+    "ambiguous",
+    "uncertain",
+    "first_of_many",
+    "counted_across_seasons",
+    "not_an_opening",
+    "not_found",
 ]
+
+
+class OtherVideo(BaseModel):
+    """Another version of the same theme, used when the chosen one is gone."""
+
+    video_id: int
+    video_link: str
+    video_size: int | None = None
+    resolution: int | None = None
 
 
 class Opening(BaseModel):
@@ -39,6 +53,7 @@ class Opening(BaseModel):
     video_link: str
     video_size: int | None = None
     resolution: int | None = None
+    other_videos: list[OtherVideo] = Field(default_factory=list)
 
 
 class ResolvedEntry(BaseModel):

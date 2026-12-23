@@ -34,6 +34,7 @@ EXIT_INPUT, EXIT_TERMS, EXIT_UNSURE = 2, 3, 4
 
 NOTES: dict[MatchNote, str] = {
     "ambiguous": "several openings match equally well",
+    "first_of_many": "the first of several openings of this anime",
     "uncertain": "the names are only similar",
     "counted_across_seasons": "counted across all seasons",
     "not_an_opening": "this is not an opening theme",

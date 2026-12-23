@@ -11,14 +11,15 @@ from pathlib import Path
 
 import httpx
 
-from top_anime_openings.errors import CancelledError, DownloadError, MediaError
+from top_anime_openings.errors import CancelledError, DownloadError, MediaError, VideoGoneError
 from top_anime_openings.ffmpeg import probe
 from top_anime_openings.http import USER_AGENT, retry_wait
 from top_anime_openings.lockfile import Opening
 
 ALLOWED_HOST = "v.animethemes.moe"
 CHUNK_SIZE = 256 * 1024
-MAX_ATTEMPTS = 4
+# The server turns clients away for a while when it is busy; about two minutes in all.
+MAX_ATTEMPTS = 8
 
 ByteProgress = Callable[[int, int | None], None]
 
@@ -73,6 +74,8 @@ def _transfer(
                 raise _Retry("the partial file did not match")
             if response.status_code == 429 or response.status_code >= 500:
                 raise _Retry(f"HTTP {response.status_code}", response)
+            if response.status_code in (404, 410):
+                raise VideoGoneError(f"{link}: HTTP {response.status_code}")
             if response.status_code not in (200, 206):
                 raise DownloadError(f"{link}: HTTP {response.status_code}")
 
@@ -101,8 +104,10 @@ def download_video(
     *,
     on_bytes: ByteProgress | None = None,
     cancel: threading.Event | None = None,
-    sleeper: Callable[[float], None] = time.sleep,
+    sleeper: Callable[[float], object] | None = None,
 ) -> Path:
+    # Waiting on the event ends at once when the user cancels.
+    sleep = sleeper or (cancel.wait if cancel is not None else time.sleep)
     cached = cached_video(cache_dir, opening)
     if cached is not None:
         os.utime(cached)
@@ -120,7 +125,9 @@ def download_video(
         except _Retry as exc:
             if attempt + 1 == MAX_ATTEMPTS:
                 raise DownloadError(f"{opening.song}: {exc}") from exc
-            sleeper(retry_wait(exc.response, attempt))
+            sleep(retry_wait(exc.response, attempt))
+            if cancel is not None and cancel.is_set():
+                raise CancelledError("cancelled") from exc
 
     try:
         probe(part)

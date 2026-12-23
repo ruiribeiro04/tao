@@ -33,7 +33,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from top_anime_openings import __version__, settings
 from top_anime_openings.cache import cache_root, prune
-from top_anime_openings.errors import CancelledError, InputError, TaoError
+from top_anime_openings.errors import CancelledError, InputError, TaoError, VideoGoneError
 from top_anime_openings.ffmpeg import probe
 from top_anime_openings.lockfile import Lockfile
 from top_anime_openings.make import Progress, make_video
@@ -101,6 +101,7 @@ class Job:
     output: Path | None = None
     error: str | None = None
     detail: str | None = None
+    ranks: list[int] = field(default_factory=list)
     cancel: threading.Event = field(default_factory=threading.Event)
 
     def as_dict(self) -> dict[str, Any]:
@@ -116,6 +117,8 @@ class Job:
             "folder": str(self.output.parent) if self.output else None,
             "error": self.error,
             "detail": self.detail,
+            # The entries that caused the error, when they are known.
+            "ranks": self.ranks,
         }
 
 
@@ -244,6 +247,7 @@ class TaoApp:
             job.state = "cancelled"
         except TaoError as exc:
             log.warning("The video could not be made: %s", exc)
+            job.ranks = exc.ranks if isinstance(exc, VideoGoneError) else []
             job.error, job.detail, job.state = exc.code, str(exc), "failed"
         except Exception as exc:
             # Without this the page would wait forever.

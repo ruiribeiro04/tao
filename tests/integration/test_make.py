@@ -11,9 +11,15 @@ from pathlib import Path
 import pytest
 
 from top_anime_openings import make as making
-from top_anime_openings.errors import CancelledError, DiskSpaceError, InputError, MediaError
+from top_anime_openings.errors import (
+    CancelledError,
+    DiskSpaceError,
+    InputError,
+    MediaError,
+    VideoGoneError,
+)
 from top_anime_openings.ffmpeg import ffmpeg_exe, probe, run_ffmpeg
-from top_anime_openings.lockfile import Lockfile, ResolvedEntry
+from top_anime_openings.lockfile import Lockfile, Opening, OtherVideo, ResolvedEntry
 from top_anime_openings.make import Progress, make_video
 from top_anime_openings.models import OutputConfig, TransitionMode
 
@@ -135,6 +141,39 @@ def test_damaged_video_keeps_the_previous_result(sources: list[Path], tmp_path: 
     with pytest.raises(MediaError, match=r"broken\.mp4"):
         make_video(lockfile([sources[0], broken]), target, cache_dir=tmp_path)
     assert target.read_bytes() == b"previous"
+
+
+def test_missing_videos_use_another_version_or_are_reported_together(
+    sources: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetched = []
+
+    def fake(opening: Opening, *_: object, **__: object) -> Path:
+        if opening.video_id >= 100:
+            raise VideoGoneError("HTTP 404")
+        fetched.append(opening.video_id)
+        return sources[0]
+
+    monkeypatch.setattr(making.download, "download_video", fake)
+
+    def entry(rank: int, video_id: int, *others: int) -> ResolvedEntry:
+        link = "https://v.animethemes.moe/x"
+        opening = Opening(
+            theme_id=rank, theme_type="OP", sequence=1, song=f"S{rank}", anime="A",
+            anime_romaji="A", video_id=video_id, video_link=link,
+            other_videos=[OtherVideo(video_id=other, video_link=link) for other in others],
+        )  # fmt: skip
+        return ResolvedEntry(rank=rank, title="x", opening=opening)
+
+    project = lockfile(sources)
+    project.entries = [entry(1, 100), entry(2, 101, 102, 7), entry(3, 103, 104), entry(4, 8)]
+    with pytest.raises(VideoGoneError) as caught:
+        make_video(project, tmp_path / "o.mp4", cache_dir=tmp_path)
+    assert caught.value.ranks == [1, 3]
+    assert fetched == [7, 8]
+
+    project.entries = [entry(2, 101, 7)]
+    assert make_video(project, tmp_path / "o.mp4", cache_dir=tmp_path).output.exists()
 
 
 def test_problems_are_found_before_starting(

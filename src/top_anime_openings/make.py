@@ -17,7 +17,7 @@ from typing import Literal
 from top_anime_openings import download, ffmpeg, overlay
 from top_anime_openings.cache import evict_media
 from top_anime_openings.color import NEUTRAL, pick_distinct, video_colors
-from top_anime_openings.errors import CancelledError, DiskSpaceError, InputError
+from top_anime_openings.errors import CancelledError, DiskSpaceError, InputError, VideoGoneError
 from top_anime_openings.highlight import find_highlight
 from top_anime_openings.lockfile import Lockfile, Opening, ResolvedEntry
 from top_anime_openings.models import OutputConfig
@@ -135,6 +135,7 @@ def _fetch(
     cancel: threading.Event | None,
 ) -> list[Path]:
     sources: list[Path] = []
+    gone: list[ResolvedEntry] = []
     total = len(entries)
     with download.new_client() as client:
         for index, entry in enumerate(entries):
@@ -151,12 +152,28 @@ def _fetch(
                 part = done / size if size else 0.0
                 report("download", index + 1, total, label, (index + part) / total)
 
-            sources.append(
-                download.download_video(
-                    entry.opening, cache_dir, client, on_bytes=on_bytes, cancel=cancel
-                )
-            )
+            versions = [entry.opening, *_other_versions(entry.opening)]
+            for version in versions:
+                try:
+                    path = download.download_video(
+                        version, cache_dir, client, on_bytes=on_bytes, cancel=cancel
+                    )
+                except VideoGoneError:
+                    continue
+                entry.opening = version
+                sources.append(path)
+                break
+            else:
+                gone.append(entry)
+    if gone:
+        # Reported together, once everything else is safely downloaded.
+        names = ", ".join(f"#{entry.rank} {_label(entry)}" for entry in gone)
+        raise VideoGoneError(f"No longer on AnimeThemes: {names}", [entry.rank for entry in gone])
     return sources
+
+
+def _other_versions(opening: Opening) -> list[Opening]:
+    return [opening.model_copy(update=video.model_dump()) for video in opening.other_videos]
 
 
 def _plan(

@@ -33,6 +33,8 @@ class Match:
     song_score: float
     # The best similarity to any single name.
     evidence: float
+    # The line is the name of the anime and says nothing about the song.
+    anime_only: bool = False
 
 
 @lru_cache(maxsize=4096)
@@ -81,8 +83,9 @@ def _score(entry: RankingEntry, titles: Sequence[str], candidate: Candidate) -> 
         both += [f"{other} {name}" for name in candidate.song_names for other in context]
         combined = 0.95 * _best(entry.title, both)
         named = _best(entry.title, context)
+        anime_only = named >= 0.95 > song
         # An anime name on its own points at its openings, but not at which one.
-        score = max(song, combined, 0.75 * named)
+        score = 0.75 * named if anime_only else max(song, combined, 0.75 * named)
         evidence = max(song, combined, named)
     else:
         song = max(_best(title, candidate.song_names) for title in titles)
@@ -92,10 +95,14 @@ def _score(entry: RankingEntry, titles: Sequence[str], candidate: Candidate) -> 
         score = max(0.6 * song + 0.4 * named, 0.6 * swapped + 0.4 * swapped_named)
         song = max(song, swapped)
         evidence = max(song, named, swapped_named)
+        anime_only = False
 
     if opening.theme_type != "OP":
-        score -= 0.15
-    return Match(candidate, max(0.0, score), song, evidence)
+        # Some endings are named after their anime. Whoever writes that name
+        # wants the opening.
+        named_after_anime = _best(opening.song, candidate.anime_names) >= 0.9
+        score -= 0.4 if named_after_anime else 0.15
+    return Match(candidate, max(0.0, score), song, evidence, anime_only)
 
 
 def _order(match: Match) -> tuple[object, ...]:
@@ -139,10 +146,18 @@ def _pick(entry: RankingEntry, matches: list[Match]) -> ResolvedEntry:
 
     best = matches[0]
     note: MatchNote | None = None
-    if best.score < CONFIDENT:
-        note = "uncertain"
-    elif best.candidate.opening.theme_type != "OP":
+    if best.candidate.opening.theme_type != "OP":
         note = "not_an_opening"
+    elif best.anime_only:
+        openings = {
+            match.candidate.opening.sequence
+            for match in matches
+            if match.candidate.anime_slug == best.candidate.anime_slug
+            and match.candidate.opening.theme_type == "OP"
+        }
+        note = "first_of_many" if len(openings) > 1 else None
+    elif best.score < CONFIDENT:
+        note = "uncertain"
     elif any(
         match.score >= best.score - AMBIGUITY_DELTA
         and match.candidate.opening.theme_type == "OP"

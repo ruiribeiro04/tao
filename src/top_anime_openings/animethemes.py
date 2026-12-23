@@ -13,7 +13,7 @@ import httpx
 from top_anime_openings.cache import ApiCache
 from top_anime_openings.errors import ProviderError
 from top_anime_openings.http import request_json
-from top_anime_openings.lockfile import Opening
+from top_anime_openings.lockfile import Opening, OtherVideo
 from top_anime_openings.ratelimit import TokenBucketRateLimiter
 
 ENDPOINT = "https://rs.animethemes.moe/graphql"
@@ -91,15 +91,15 @@ def _artists(song: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def _best_video(theme: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Pick the cleanest picture: no credits, no subtitles, best source."""
+def _videos(theme: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """List the videos from the cleanest picture: no credits, no subtitles, best source."""
     options = [
         (entry, video)
         for entry in theme["entries"]
         for video in entry["videos"]["nodes"]
         if video["link"]
     ]
-    return min(
+    return sorted(
         options,
         key=lambda option: (
             option[0]["nsfw"],
@@ -112,16 +112,15 @@ def _best_video(theme: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] 
             _SOURCE_ORDER.get(option[1]["source"] or "", 6),
             option[1]["lyrics"],
         ),
-        default=None,
     )
 
 
 def _candidate(theme: dict[str, Any]) -> Candidate | None:
-    chosen = _best_video(theme)
+    videos = _videos(theme)
     song = theme["song"]
-    if chosen is None or song is None:
+    if not videos or song is None:
         return None
-    entry, video = chosen
+    entry, video = videos[0]
     anime = theme["anime"]
     title = anime["title"]
     song_title = song["title"]
@@ -152,6 +151,15 @@ def _candidate(theme: dict[str, Any]) -> Candidate | None:
             video_link=video["link"],
             video_size=video["size"],
             resolution=video["resolution"],
+            other_videos=[
+                OtherVideo(
+                    video_id=other["id"],
+                    video_link=other["link"],
+                    video_size=other["size"],
+                    resolution=other["resolution"],
+                )
+                for _, other in videos[1:4]
+            ],
         ),
         song_names=tuple(name for name in (song_title["romaji"], song_title["native"]) if name),
         anime_names=tuple(

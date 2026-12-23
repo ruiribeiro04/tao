@@ -67,6 +67,16 @@ def test_finished_downloads_are_not_repeated(tmp_path: Path) -> None:
     assert download.download_video(opening(), tmp_path, client(unreachable)) == first
 
 
+def test_busy_server_is_given_time(tmp_path: Path) -> None:
+    waits: list[float] = []
+
+    def busy(request: httpx.Request) -> httpx.Response:
+        return serve(request) if len(waits) == 6 else httpx.Response(503)
+
+    download.download_video(opening(), tmp_path, client(busy), sleeper=waits.append)
+    assert 60 <= sum(waits) <= 180
+
+
 def test_missing_video_fails_at_once(tmp_path: Path) -> None:
     calls = []
 

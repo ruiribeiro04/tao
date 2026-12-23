@@ -273,7 +273,7 @@ function drawEntry(entry) {
   if (status === "searching") info.append(h("p", {}, t("lookingFor")));
   if (status === "missing") {
     info.append(
-      h("p", {}, t(entry.note === "offline" ? "offline" : "notFound")),
+      h("p", {}, t(entry.note === "not_found" || !entry.note ? "notFound" : entry.note)),
       h(
         "div",
         { className: "doubt" },
@@ -578,6 +578,20 @@ function finish(job) {
 }
 
 function fail(job) {
+  if (job.ranks?.length && entries.length) {
+    // Only these need the user: go straight to them instead of a dead end.
+    for (const rank of job.ranks) {
+      const entry = entries[rank - 1];
+      if (!entry) continue;
+      entry.alternatives = (entry.alternatives ?? []).filter((item) => item.theme_id !== entry.opening?.theme_id);
+      Object.assign(entry, { status: "missing", note: "videoGone", opening: null, start: null, open: null });
+    }
+    drawEntries();
+    go("check");
+    setProblem("check-problem", t("error_video_gone"));
+    $(`entry-${entries[job.ranks[0] - 1]?.id}`)?.scrollIntoView({ block: "center" });
+    return;
+  }
   go("failed");
   $("failure").textContent = explain({ code: job.error });
   $("failure-detail").textContent = job.detail ?? "";
