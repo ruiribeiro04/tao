@@ -73,3 +73,17 @@ def prune(root: Path, *, media_ttl: float = MEDIA_TTL_SECONDS) -> None:
     for upload in (root / "uploads").glob("*"):
         if now - upload.stat().st_mtime > 24 * 3600:
             upload.unlink(missing_ok=True)
+
+
+def evict_media(root: Path, size: int, keep: set[str]) -> None:
+    """Free ``size`` bytes by deleting downloaded videos, the longest unused first."""
+    videos = []
+    for video in (root / "media").glob("*/video.webm*"):
+        if video.parent.name not in keep:
+            details = video.stat()
+            videos.append((details.st_mtime, details.st_size, video.parent))
+    for _, freed, directory in sorted(videos):
+        if size <= 0:
+            return
+        shutil.rmtree(directory, ignore_errors=True)
+        size -= freed

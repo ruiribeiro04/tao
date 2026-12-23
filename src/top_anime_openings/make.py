@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Literal
 
 from top_anime_openings import download, ffmpeg, overlay
+from top_anime_openings.cache import evict_media
 from top_anime_openings.color import NEUTRAL, pick_distinct, video_colors
 from top_anime_openings.errors import CancelledError, DiskSpaceError, InputError
 from top_anime_openings.highlight import find_highlight
@@ -28,8 +30,9 @@ _SHARES: dict[Stage, tuple[float, float]] = {
     "render": (0.40, 0.95),
     "join": (0.95, 1.0),
 }
-# Generous guess for the files ffmpeg writes: about 20 Mbit/s including raw audio.
-_RENDER_BYTES_PER_SECOND = 2_500_000
+# Finished videos take about 0.7 MB per second in 1080p; busy ones take more.
+_VIDEO_BYTES_PER_SECOND = 1_200_000
+_SOUND_BYTES_PER_SECOND = 192_000
 _UNKNOWN_VIDEO_BYTES = 80_000_000
 
 
@@ -90,7 +93,10 @@ def _label(entry: ResolvedEntry) -> str:
     return entry.opening.song if entry.opening else entry.title
 
 
-def _check_disk(entries: list[ResolvedEntry], output: OutputConfig, cache_dir: Path) -> None:
+def _check_disk(
+    entries: list[ResolvedEntry], output: OutputConfig, cache_dir: Path, output_dir: Path
+) -> None:
+    """Make sure everything fits, removing older downloads if that is what it takes."""
     downloads = sum(
         entry.opening.video_size or _UNKNOWN_VIDEO_BYTES
         for entry in entries
@@ -98,14 +104,28 @@ def _check_disk(entries: list[ResolvedEntry], output: OutputConfig, cache_dir: P
         and not entry.source
         and not download.cached_video(cache_dir, entry.opening)
     )
-    seconds = len(entries) * (output.excerpt_seconds or 95)
-    # The clips and the joined file exist at the same time.
-    needed = downloads + 2 * int(seconds * _RENDER_BYTES_PER_SECOND)
-    free = shutil.disk_usage(cache_dir).free
-    if free < needed:
-        raise DiskSpaceError(
-            f"Not enough disk space: about {needed / 1e9:.1f} GB needed, {free / 1e9:.1f} GB free"
-        )
+    seconds = output.intro_seconds + len(entries) * (output.excerpt_seconds or 95)
+    picture = _VIDEO_BYTES_PER_SECOND * output.width * output.height / (1920 * 1080)
+    # The clips and the joined video exist at the same time.
+    rendering = int(seconds * (2 * picture + _SOUND_BYTES_PER_SECOND))
+
+    # Downloads and videos may be on different disks.
+    if cache_dir.stat().st_dev == output_dir.stat().st_dev:
+        needs = [(output_dir, downloads + rendering)]
+    else:
+        needs = [(cache_dir, downloads), (output_dir, rendering)]
+
+    keep = {str(entry.opening.video_id) for entry in entries if entry.opening}
+    for directory, needed in needs:
+        missing = needed - shutil.disk_usage(directory).free
+        if missing > 0 and directory.stat().st_dev == cache_dir.stat().st_dev:
+            evict_media(cache_dir, missing, keep)
+        free = shutil.disk_usage(directory).free
+        if free < needed:
+            raise DiskSpaceError(
+                f"Not enough disk space in {directory}: about {needed / 1e9:.1f} GB needed, "
+                f"{free / 1e9:.1f} GB free"
+            )
 
 
 def _fetch(
@@ -222,6 +242,21 @@ def make_video(
     cancel: threading.Event | None = None,
 ) -> MakeResult:
     """Download, cut, caption and join every entry. All entries must be usable."""
+    try:
+        return _make(lockfile, destination, cache_dir, on_progress, cancel)
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise DiskSpaceError(f"The disk is full: {exc}") from exc
+        raise
+
+
+def _make(
+    lockfile: Lockfile,
+    destination: Path,
+    cache_dir: Path,
+    on_progress: OnProgress | None,
+    cancel: threading.Event | None,
+) -> MakeResult:
     output = lockfile.output
     entries = sorted(lockfile.entries, key=lambda item: item.rank, reverse=output.countdown)
     missing = [entry for entry in entries if not entry.usable]
@@ -232,7 +267,7 @@ def make_video(
     destination = destination.expanduser().resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    _check_disk(entries, output, cache_dir)
+    _check_disk(entries, output, cache_dir, destination.parent)
     report = _Reporter(on_progress)
 
     sources = _fetch(entries, cache_dir, report, cancel)

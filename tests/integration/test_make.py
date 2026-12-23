@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import re
 import subprocess
 import threading
@@ -144,6 +145,21 @@ def test_problems_are_found_before_starting(
     with pytest.raises(InputError, match="#9 Lost"):
         make_video(project, tmp_path / "o.mp4", cache_dir=tmp_path)
 
-    monkeypatch.setattr(making, "_RENDER_BYTES_PER_SECOND", 10**15)
+    monkeypatch.setattr(making, "_VIDEO_BYTES_PER_SECOND", 10**18)
+    with pytest.raises(DiskSpaceError):
+        make_video(lockfile(sources), tmp_path / "o.mp4", cache_dir=tmp_path)
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_full_disk_during_the_work_is_explained(
+    sources: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(DiskSpaceError):
+        run_ffmpeg(["-i", str(sources[0]), "-f", "rawvideo", "/dev/full"])
+
+    def full(*_: object, **__: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(making, "_fetch", full)
     with pytest.raises(DiskSpaceError):
         make_video(lockfile(sources), tmp_path / "o.mp4", cache_dir=tmp_path)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import imageio_ffmpeg
 
-from top_anime_openings.errors import CancelledError, MediaError, RenderError
+from top_anime_openings.errors import CancelledError, DiskSpaceError, MediaError, RenderError
 from top_anime_openings.models import OutputConfig
 
 SAMPLE_RATE = 48000
@@ -84,6 +84,8 @@ def run_ffmpeg(
         if process.returncode != 0:
             errors.seek(0)
             detail = errors.read().strip()[-2000:] or f"exit code {process.returncode}"
+            if "No space left on device" in detail or "Disk quota exceeded" in detail:
+                raise DiskSpaceError(f"The disk is full: {detail}")
             raise RenderError(f"ffmpeg failed: {detail}")
 
 
