@@ -1,296 +1,412 @@
+"""Turn a matched ranking into the final video."""
+
 from __future__ import annotations
 
-import time
-from datetime import UTC, datetime
+import os
+import shutil
+import tempfile
+import threading
+from collections import Counter
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from top_anime_openings import download, ffmpeg, overlay
+from top_anime_openings.color import NEUTRAL, pick_distinct, video_colors
+from top_anime_openings.errors import CancelledError, DiskSpaceError, InputError
+from top_anime_openings.highlight import find_highlight
+from top_anime_openings.lockfile import Lockfile, Opening, ResolvedEntry
+from top_anime_openings.models import OutputConfig
 
-from top_anime_openings.animethemes import AnimeThemesClient, resolve_entry
-from top_anime_openings.cache import ApiCache
-from top_anime_openings.download import default_media_cache_root, download_lockfile
-from top_anime_openings.errors import AnimeThemesError, HighlightError, SourceNotFoundError
-from top_anime_openings.ffprobe import probe_media
-from top_anime_openings.highlight import detect_highlight
-from top_anime_openings.lockfile import (
-    Lockfile,
-    ResolvedEntry,
-    read_lockfile,
-    write_lockfile,
-)
-from top_anime_openings.models import Ranking
-from top_anime_openings.pipeline import render_lockfile
-from top_anime_openings.ratelimit import TokenBucketRateLimiter
-from top_anime_openings.report import RenderReport
-
-
-class StageReport(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    name: str
-    status: Literal["ok", "failed", "skipped"]
-    detail: str | None = None
-    duration_seconds: float | None = None
+Stage = Literal["download", "render", "join"]
+MIN_CLIP_SECONDS = 1.0
+# Share of the progress bar each stage takes.
+_SHARES: dict[Stage, tuple[float, float]] = {
+    "download": (0.0, 0.40),
+    "render": (0.40, 0.95),
+    "join": (0.95, 1.0),
+}
+# Generous guess for the files ffmpeg writes: about 20 Mbit/s including raw audio.
+_RENDER_BYTES_PER_SECOND = 2_500_000
+_UNKNOWN_VIDEO_BYTES = 80_000_000
 
 
-class MakeReport(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    input_path: Path | None = None
-    output_path: Path
-    lockfile_path: Path
-    stages: list[StageReport] = Field(default_factory=list)
-    resolved_total: int = 0
-    resolved_ok: int = 0
-    downloaded_total: int = 0
-    highlighted_total: int = 0
-    entries_rendered: int = 0
-    render_report: RenderReport | None = None
-    warnings: list[str] = Field(default_factory=list)
+@dataclass(frozen=True)
+class Progress:
+    stage: Stage
+    # Position in the stage, for messages such as "2 of 10".
+    current: int
+    total: int
+    label: str
+    fraction: float
 
 
-def default_make_lockfile_path(output_path: Path) -> Path:
-    return output_path.parent / f"{output_path.stem}.lock.json"
+OnProgress = Callable[[Progress], None]
 
 
-def _stage(
-    name: str,
-    status: Literal["ok", "failed", "skipped"],
-    started: float,
-    detail: str | None = None,
-) -> StageReport:
-    return StageReport(
-        name=name,
-        status=status,
-        detail=detail,
-        duration_seconds=round(time.perf_counter() - started, 3),
+@dataclass(frozen=True)
+class MakeResult:
+    output: Path
+    duration: float
+    entries: int
+
+
+@dataclass
+class _Clip:
+    entry: ResolvedEntry
+    source: Path
+    has_audio: bool
+    fps: float | None
+    source_duration: float
+    start: float
+    duration: float
+    colors: list[str]
+    color: str = NEUTRAL
+
+
+class _Reporter:
+    def __init__(self, on_progress: OnProgress | None) -> None:
+        self._on_progress = on_progress
+        self._lock = threading.Lock()
+        self._highest = 0.0
+
+    def __call__(self, stage: Stage, current: int, total: int, label: str, done: float) -> None:
+        if self._on_progress is None:
+            return
+        low, high = _SHARES[stage]
+        with self._lock:
+            self._highest = max(self._highest, low + (high - low) * min(1.0, done))
+            self._on_progress(Progress(stage, current, total, label, self._highest))
+
+
+def _check(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise CancelledError("cancelled")
+
+
+def _label(entry: ResolvedEntry) -> str:
+    return entry.opening.song if entry.opening else entry.title
+
+
+def _check_disk(entries: list[ResolvedEntry], output: OutputConfig, cache_dir: Path) -> None:
+    downloads = sum(
+        entry.opening.video_size or _UNKNOWN_VIDEO_BYTES
+        for entry in entries
+        if entry.opening
+        and not entry.source
+        and not download.cached_video(cache_dir, entry.opening)
     )
+    seconds = len(entries) * (output.excerpt_seconds or 95)
+    # The clips and the joined file exist at the same time.
+    needed = downloads + 2 * int(seconds * _RENDER_BYTES_PER_SECOND)
+    free = shutil.disk_usage(cache_dir).free
+    if free < needed:
+        raise DiskSpaceError(
+            f"Not enough disk space: about {needed / 1e9:.1f} GB needed, {free / 1e9:.1f} GB free"
+        )
 
 
-def make_ranking(
-    ranking: Ranking,
-    output_path: Path,
-    *,
-    ranking_path: Path | None = None,
-    lockfile_path: Path | None = None,
-    first: int = 10,
-    best_guess: bool = False,
-    min_score: float = 0.65,
-    include_audio: bool = False,
-    force_download: bool = False,
-    force_highlight: bool = False,
-    excerpt_seconds: float = 15.0,
-    cache_dir: Path | None = None,
-    verify_media: bool = True,
-) -> MakeReport:
-    output_path = output_path.expanduser().resolve()
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+def _fetch(
+    entries: list[ResolvedEntry],
+    cache_dir: Path,
+    report: _Reporter,
+    cancel: threading.Event | None,
+) -> list[Path]:
+    sources: list[Path] = []
+    total = len(entries)
+    with download.new_client() as client:
+        for index, entry in enumerate(entries):
+            _check(cancel)
+            report("download", index + 1, total, _label(entry), index / total)
+            if entry.source is not None:
+                sources.append(Path(entry.source))
+                continue
+            assert entry.opening is not None
 
-    if lockfile_path is None:
-        resolved_lockfile_path = default_make_lockfile_path(output_path)
+            def on_bytes(
+                done: int, size: int | None, index: int = index, label: str = _label(entry)
+            ) -> None:
+                part = done / size if size else 0.0
+                report("download", index + 1, total, label, (index + part) / total)
+
+            sources.append(
+                download.download_video(
+                    entry.opening, cache_dir, client, on_bytes=on_bytes, cancel=cancel
+                )
+            )
+    return sources
+
+
+def _plan(
+    entry: ResolvedEntry,
+    source: Path,
+    output: OutputConfig,
+    cache_dir: Path,
+    cancel: threading.Event | None,
+) -> _Clip:
+    info = ffmpeg.probe(source)
+    length = min(output.excerpt_seconds or info.duration, info.duration)
+    cached = (
+        download.media_dir(cache_dir, entry.opening)
+        if entry.opening and entry.source is None
+        else None
+    )
+    if entry.start is not None:
+        start = min(entry.start, max(0.0, info.duration - MIN_CLIP_SECONDS))
+        length = min(length, info.duration - start)
+    elif not info.has_audio:
+        start = max(0.0, (info.duration - length) / 2)
     else:
-        resolved_lockfile_path = lockfile_path
-
-    resolved_lockfile_path = resolved_lockfile_path.expanduser().resolve()
-
-    report = MakeReport(
-        input_path=ranking_path.expanduser().resolve() if ranking_path is not None else None,
-        output_path=output_path,
-        lockfile_path=resolved_lockfile_path,
+        start = find_highlight(source, info.duration, length, cache_dir=cached, cancel=cancel)
+    return _Clip(
+        entry,
+        source,
+        info.has_audio,
+        info.fps,
+        info.duration,
+        start,
+        length,
+        video_colors(source, cache_dir=cached, cancel=cancel),
     )
 
-    # ---------------------------------------------------------------------
-    # Stage 1: resolve
-    # ---------------------------------------------------------------------
-    started = time.perf_counter()
 
-    api_cache_root = (
-        cache_dir.expanduser() / "api" / "animethemes" if cache_dir is not None else None
+def _intro_shots(clips: list[_Clip], duration: float, countdown: bool) -> list[ffmpeg.Shot]:
+    """Pick moments of the openings, keeping number one a secret in a countdown."""
+    shown = [clip for clip in clips if clip.entry.rank != 1 or not countdown] or clips
+    # Two cuts per second at most: faster full-screen changes can trigger seizures.
+    count = max(1, min(int(duration * 2), 3 * len(shown)))
+    shots = []
+    for index in range(count):
+        clip = shown[index % len(shown)]
+        moment = (0.3, 0.55, 0.8)[index // len(shown)]
+        shots.append(ffmpeg.Shot(clip.source, clip.source_duration * moment, clip.color))
+    return shots
+
+
+def _common_fps(clips: list[_Clip]) -> int:
+    """Use the frame rate of most sources, so that motion stays smooth."""
+    votes = Counter(
+        24 if clip.fps < 24.5 else 25 if clip.fps < 27 else 30 if clip.fps < 45 else 60
+        for clip in clips
+        if clip.fps
+    )
+    return votes.most_common(1)[0][0] if votes else 24
+
+
+def _details(opening: Opening) -> list[str]:
+    season = f"{opening.season.capitalize()} " if opening.season else ""
+    return [
+        *opening.studios[:2],
+        f"{season}{opening.year}" if opening.year else "",
+        f"{opening.theme_type}{opening.sequence}",
+    ]
+
+
+def _caption(entry: ResolvedEntry) -> overlay.Caption:
+    opening = entry.opening
+    if opening is None:
+        return overlay.Caption(entry.rank, entry.title, entry.anime)
+    return overlay.Caption(
+        entry.rank, opening.song, opening.anime, opening.artists, _details(opening)
     )
 
-    client = AnimeThemesClient(
-        rate_limiter=TokenBucketRateLimiter(),
-        cache=ApiCache(root=api_cache_root),
-    )
 
-    resolved_entries: list[ResolvedEntry] = []
+def make_video(
+    lockfile: Lockfile,
+    destination: Path,
+    *,
+    cache_dir: Path,
+    on_progress: OnProgress | None = None,
+    cancel: threading.Event | None = None,
+) -> MakeResult:
+    """Download, cut, caption and join every entry. All entries must be usable."""
+    output = lockfile.output
+    entries = sorted(lockfile.entries, key=lambda item: item.rank, reverse=output.countdown)
+    missing = [entry for entry in entries if not entry.usable]
+    if missing:
+        names = ", ".join(f"#{entry.rank} {entry.title}" for entry in missing)
+        raise InputError(f"No opening chosen for: {names}")
 
-    try:
-        for entry in ranking.entries:
-            try:
-                resolved_entry = resolve_entry(
-                    entry,
-                    client,
-                    first=first,
-                    min_score=min_score,
-                    best_guess=best_guess,
-                )
-            except AnimeThemesError as exc:
-                resolved_entry = ResolvedEntry(
-                    rank=entry.rank,
-                    title=entry.title,
-                    anime=entry.anime,
-                    error=str(exc),
-                )
+    destination = destination.expanduser().resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    _check_disk(entries, output, cache_dir)
+    report = _Reporter(on_progress)
 
-            resolved_entries.append(resolved_entry)
-    finally:
-        client.close()
+    sources = _fetch(entries, cache_dir, report, cancel)
 
-    lockfile = Lockfile(
-        generated_at=datetime.now(UTC),
-        ranking_file=str(ranking_path) if ranking_path is not None else None,
-        entries=resolved_entries,
-    )
+    # Work next to the destination: the system's temporary folder may be small.
+    with tempfile.TemporaryDirectory(prefix=".tao-", dir=destination.parent) as directory:
+        work_dir = Path(directory)
+        fonts = work_dir / ffmpeg.FONTS_DIR
+        fonts.mkdir()
+        for font in overlay.font_files():
+            shutil.copy(font, fonts)
 
-    write_lockfile(lockfile, resolved_lockfile_path)
+        clips: list[_Clip] = []
+        for index, (entry, source) in enumerate(zip(entries, sources, strict=True)):
+            _check(cancel)
+            report("render", index + 1, len(entries), _label(entry), 0.05 * index / len(entries))
+            clips.append(_plan(entry, source, output, cache_dir, cancel))
 
-    resolved_ok = sum(1 for item in resolved_entries if item.resolved is not None)
-    report.resolved_total = len(resolved_entries)
-    report.resolved_ok = resolved_ok
+        fps = output.fps or _common_fps(clips)
+        colors = pick_distinct([clip.colors for clip in clips])
+        for clip, color in zip(clips, colors, strict=True):
+            clip.duration = ffmpeg.frame_exact(clip.duration, fps)
+            clip.color = color
 
-    if resolved_ok != len(resolved_entries):
-        messages = [
-            f"#{item.rank} {item.title}: {item.error}"
-            for item in resolved_entries
-            if item.error is not None
-        ]
-        detail = "; ".join(messages)
-        if len(detail) > 2000:
-            detail = detail[:1997] + "..."
+        joined = work_dir / "joined.mp4"
+        duration = _render(lockfile.title, clips, output, fps, joined, work_dir, report, cancel)
+        os.replace(joined, destination)
 
-        report.stages.append(
-            _stage(
-                "resolve",
-                "failed",
-                started,
-                detail,
-            )
+    return MakeResult(output=destination, duration=duration, entries=len(entries))
+
+
+def _render(
+    title: str,
+    clips: list[_Clip],
+    output: OutputConfig,
+    fps: int,
+    joined: Path,
+    work_dir: Path,
+    report: _Reporter,
+    cancel: threading.Event | None,
+) -> float:
+    intro = ffmpeg.frame_exact(output.intro_seconds, fps) if output.intro_seconds > 0 else 0.0
+    durations = ([intro] if intro else []) + [clip.duration for clip in clips]
+    mode = output.transition_mode
+    length = min(output.transition_duration, min(durations) / 3)
+    if mode == "crossfade":
+        length = ffmpeg.frame_exact(length, fps)
+    if length < 0.05 or (mode == "crossfade" and len(durations) == 1):
+        length = 0.0
+        mode = "number" if mode == "number" else "none"
+    fade = length if mode == "fade" else 0.0
+    # Even hard cuts get a few milliseconds, or the sound clicks.
+    audio_fade = {"crossfade": 0.0, "fade": length, "none": 0.03}.get(mode, 0.08)
+    ending = min(0.8, clips[-1].duration / 3)
+
+    names: list[Path] = []
+    if intro:
+        (work_dir / "intro.ass").write_text(
+            overlay.intro_overlay(
+                title, width=output.width, height=output.height, fps=fps, duration=intro
+            ),
+            encoding="utf-8",
         )
-        return report
-
-    report.stages.append(
-        _stage(
-            "resolve",
-            "ok",
-            started,
-            f"{resolved_ok}/{len(resolved_entries)} entries resolved",
+        names.append(work_dir / "intro.mov")
+        ffmpeg.render_intro(
+            names[0],
+            output,
+            fps=fps,
+            duration=intro,
+            shots=_intro_shots(clips, intro, output.countdown),
+            music=(clips[0].source, clips[0].start) if clips[0].has_audio else None,
+            overlay="intro.ass",
+            work_dir=work_dir,
+            video_fade=(0.0, fade),
+            cancel=cancel,
         )
-    )
 
-    # ---------------------------------------------------------------------
-    # Stage 2: download
-    # ---------------------------------------------------------------------
-    started = time.perf_counter()
+    # Before number one the last positions roll by, if this is a countdown.
+    roll_from = min(overlay.ROLL_LENGTH, clips[0].entry.rank) if len(clips) > 2 else None
+    seconds = [0.0] * len(clips)
+    total_seconds = sum(clip.duration for clip in clips)
 
-    download_results = download_lockfile(
-        resolved_lockfile_path,
-        cache_dir=cache_dir,
-        include_audio=include_audio,
-        force=force_download,
-        verify_media=verify_media,
-    )
-
-    report.downloaded_total = len(download_results)
-    report.stages.append(
-        _stage(
-            "download",
-            "ok",
-            started,
-            f"{len(download_results)} media files prepared",
+    def render(index: int) -> Path:
+        clip = clips[index]
+        last = index == len(clips) - 1
+        path = work_dir / f"clip{index:03d}.mov"
+        path.with_suffix(".ass").write_text(
+            overlay.clip_overlay(
+                _caption(clip.entry),
+                width=output.width,
+                height=output.height,
+                fps=fps,
+                duration=clip.duration,
+                color=clip.color,
+                card=mode == "number",
+                roll_from=roll_from if clip.entry.rank == 1 and last else None,
+            ),
+            encoding="utf-8",
         )
-    )
 
-    # ---------------------------------------------------------------------
-    # Stage 3: highlight
-    # ---------------------------------------------------------------------
-    started = time.perf_counter()
-
-    lockfile = read_lockfile(resolved_lockfile_path)
-    media_cache_root = default_media_cache_root(cache_dir)
-    updated = False
-
-    for lock_entry in lockfile.entries:
-        resolved = lock_entry.resolved
-
-        if resolved is None:
-            raise AnimeThemesError(
-                f"rank {lock_entry.rank}: resolved entry missing before highlight detection"
+        def on_seconds(done: float) -> None:
+            seconds[index] = min(done, clip.duration)
+            finished = sum(
+                value >= item.duration for value, item in zip(seconds, clips, strict=True)
+            )
+            report(
+                "render",
+                min(finished + 1, len(clips)),
+                len(clips),
+                _label(clip.entry),
+                0.05 + 0.95 * sum(seconds) / total_seconds,
             )
 
-        if resolved.local_video_path is None:
-            raise SourceNotFoundError(
-                f"rank {lock_entry.rank}: missing local_video_path after download"
-            )
-
-        source = Path(resolved.local_video_path).expanduser()
-
-        if not source.exists():
-            raise SourceNotFoundError(f"rank {lock_entry.rank}: local source not found: {source}")
-
-        info = probe_media(source)
-        source_duration = info.duration
-
-        if source_duration is None or source_duration <= 0:
-            raise HighlightError(
-                f"rank {lock_entry.rank}: source has invalid duration for highlight detection"
-            )
-
-        if lock_entry.highlight is None or force_highlight:
-            lock_entry.highlight = detect_highlight(
-                source,
-                source_duration,
-                excerpt_seconds,
-                cache_root=media_cache_root,
-                video_id=resolved.video_id,
-                provider=resolved.provider,
-                force=force_highlight,
-            )
-            updated = True
-
-    if updated:
-        write_lockfile(lockfile, resolved_lockfile_path)
-
-    report.highlighted_total = sum(
-        1 for lock_entry in lockfile.entries if lock_entry.highlight is not None
-    )
-
-    report.stages.append(
-        _stage(
-            "highlight",
-            "ok",
-            started,
-            f"{report.highlighted_total} highlights available",
+        ffmpeg.render_clip(
+            clip.source,
+            path,
+            output,
+            fps=fps,
+            start=clip.start,
+            duration=clip.duration,
+            has_audio=clip.has_audio,
+            overlay=path.with_suffix(".ass").name,
+            work_dir=work_dir,
+            video_fade=(fade, ending if last else fade),
+            audio_fade=(audio_fade, ending if last else audio_fade),
+            on_seconds=on_seconds,
+            cancel=stop,
         )
-    )
+        on_seconds(clip.duration)
+        return path
 
-    # ---------------------------------------------------------------------
-    # Stage 4: render
-    # ---------------------------------------------------------------------
-    started = time.perf_counter()
+    # x264 uses several cores itself; a few clips at once fill the rest.
+    workers = max(1, min(4, (os.cpu_count() or 1) // 4))
+    stop = cancel or threading.Event()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        jobs = [pool.submit(render, index) for index in range(len(clips))]
+        try:
+            names += [job.result() for job in jobs]
+        except BaseException:
+            for job in jobs:
+                job.cancel()
+            stop.set()
+            raise
 
-    render_report = render_lockfile(
-        resolved_lockfile_path,
-        output_path,
-        excerpt_seconds=excerpt_seconds,
-        cache_dir=cache_dir,
-        force_highlight=False,
-        output_config=ranking.output,
-        update_lockfile=True,
-    )
+    duration = sum(durations)
+    if mode == "crossfade":
+        duration -= length * (len(durations) - 1)
 
-    report.entries_rendered = render_report.entries_rendered
-    report.render_report = render_report
-    report.warnings.extend(render_report.warnings)
+    def on_join(done: float) -> None:
+        report("join", len(clips), len(clips), title, done / duration)
 
-    report.stages.append(
-        _stage(
-            "render",
-            "ok",
-            started,
-            f"{render_report.entries_rendered}/{render_report.entries_total} entries rendered",
+    on_join(0.0)
+    if mode == "crossfade":
+        ffmpeg.join_clips_crossfade(
+            names,
+            durations,
+            joined,
+            output,
+            fps=fps,
+            overlap=length,
+            title=title,
+            work_dir=work_dir,
+            on_seconds=on_join,
+            cancel=cancel,
         )
-    )
-
-    return report
+    else:
+        ffmpeg.join_clips(
+            names,
+            joined,
+            output,
+            title=title,
+            work_dir=work_dir,
+            on_seconds=on_join,
+            cancel=cancel,
+        )
+    on_join(duration)
+    return duration
