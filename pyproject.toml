@@ -46,6 +46,8 @@ packages = ["src/top_anime_openings"]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+# Experiments, kept as they were run.
+extend-exclude = ["research"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
