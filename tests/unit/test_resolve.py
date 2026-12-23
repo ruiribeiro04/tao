@@ -136,3 +136,32 @@ def test_cleanest_video_is_chosen(catalog: Catalog) -> None:
     found = catalog(themes={"X": [theme("X", "Y", videos=videos)]}).resolve(entry("X - Y"))
     assert found.opening is not None
     assert found.opening.video_id == 5
+
+
+def test_missing_video_is_noticed_while_searching(catalog: Catalog) -> None:
+    link = "https://v.animethemes.moe/{}.webm"
+    videos = [{"id": n, "link": link.format(n)} for n in (901, 902)]
+    themes = {"X": [theme("X", "Y", videos=videos), theme("Z", "Y", slug="OP2")]}
+    found = catalog(themes=themes, gone=(901,)).resolve(entry("X - Y"))
+    assert found.opening is not None
+    assert (found.status, found.opening.video_id) == ("ok", 902)
+
+    found = catalog(themes=themes, gone=(901, 902)).resolve(entry("X - Y"))
+    assert found.opening is not None
+    assert (found.status, found.note, found.opening.song) == ("check", "video_replaced", "Z")
+
+    alone = {"W": [theme("W", "V", videos=videos)]}
+    found = catalog(themes=alone, gone=(901, 902)).resolve(entry("W - V"))
+    assert (found.status, found.note, found.opening) == ("missing", "video_gone", None)
+
+
+def test_missing_video_is_replaced_by_the_same_song_elsewhere(catalog: Catalog) -> None:
+    link = "https://v.animethemes.moe/911.webm"
+    themes = [
+        theme("Blue Bird", "Naruto", artists=("Ikimono",), videos=[{"id": 911, "link": link}]),
+        theme("Blue Bird", "Bakuman", artists=("Kobukuro",)),
+        theme("Blue Bird", "Naruto Special", artists=("Ikimono",), fmt="SPECIAL"),
+    ]
+    found = catalog(themes={"Blue Bird": themes}, gone=(911,)).resolve(entry("Blue Bird - Naruto"))
+    assert found.opening is not None
+    assert found.opening.anime == "Naruto Special"

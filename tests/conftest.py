@@ -100,6 +100,7 @@ def catalog(tmp_path: Path) -> Catalog:
         anime: dict[str, list[dict[str, Any]]] | None = None,
         aliases: dict[str, list[str]] | None = None,
         musicbrainz_status: int = 200,
+        gone: tuple[int, ...] = (),
     ) -> Resolver:
         def animethemes(request: httpx.Request) -> httpx.Response:
             variables = json.loads(request.content)["variables"]
@@ -121,6 +122,10 @@ def catalog(tmp_path: Path) -> Catalog:
             ]
             return httpx.Response(musicbrainz_status, json={"works": works})
 
+        def videos(request: httpx.Request) -> httpx.Response:
+            number = int(request.url.path.strip("/").removesuffix(".webm"))
+            return httpx.Response(404 if number in gone else 206, content=b"x")
+
         return Resolver(
             tmp_path,
             animethemes=AnimeThemesClient(
@@ -129,6 +134,7 @@ def catalog(tmp_path: Path) -> Catalog:
             musicbrainz=MusicBrainzClient(
                 tmp_path, httpx.Client(transport=httpx.MockTransport(musicbrainz))
             ),
+            videos=httpx.Client(transport=httpx.MockTransport(videos)),
         )
 
     return build

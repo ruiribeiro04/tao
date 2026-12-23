@@ -39,6 +39,14 @@ NOTES: dict[MatchNote, str] = {
     "counted_across_seasons": "counted across all seasons",
     "not_an_opening": "this is not an opening theme",
     "not_found": "not found on AnimeThemes",
+    "video_gone": "AnimeThemes no longer has the video",
+    "video_replaced": "the video asked for is gone; this is from the same anime",
+}
+
+SKIPPED = {
+    "video_gone": NOTES["video_gone"],
+    "download": "the download failed",
+    "media": "the video is damaged",
 }
 
 app = typer.Typer(
@@ -239,6 +247,8 @@ def make(
             result = make_video(lockfile, output, cache_dir=cache, on_progress=on_progress)
     except TaoError as exc:
         raise _fail(str(exc), EXIT_INPUT if exc.code == "input" else 1) from exc
+    for rank, reason in result.skipped.items():
+        console.print(f"[yellow]Left out:[/] #{rank} ({SKIPPED[reason]})")
     minutes, rest = divmod(round(result.duration), 60)
     console.print(f"[green]Done:[/] {escape(str(result.output))} ({minutes}:{rest:02d})")
 

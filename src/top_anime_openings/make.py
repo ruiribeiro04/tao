@@ -10,14 +10,23 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+
+import httpx
 
 from top_anime_openings import download, ffmpeg, overlay
 from top_anime_openings.cache import evict_media
 from top_anime_openings.color import NEUTRAL, pick_distinct, video_colors
-from top_anime_openings.errors import CancelledError, DiskSpaceError, InputError, VideoGoneError
+from top_anime_openings.errors import (
+    CancelledError,
+    DiskSpaceError,
+    DownloadError,
+    InputError,
+    MediaError,
+    VideoGoneError,
+)
 from top_anime_openings.highlight import find_highlight
 from top_anime_openings.lockfile import Lockfile, Opening, ResolvedEntry
 from top_anime_openings.models import OutputConfig
@@ -54,6 +63,8 @@ class MakeResult:
     output: Path
     duration: float
     entries: int
+    # Positions that had to be left out, and the code of the reason.
+    skipped: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -133,47 +144,67 @@ def _fetch(
     cache_dir: Path,
     report: _Reporter,
     cancel: threading.Event | None,
-) -> list[Path]:
-    sources: list[Path] = []
-    gone: list[ResolvedEntry] = []
+) -> tuple[list[tuple[ResolvedEntry, Path]], dict[int, str]]:
+    """Get every video. One that cannot be had is left out instead of ending the work."""
+    sources: dict[int, Path] = {}
+    skipped: dict[int, str] = {}
     total = len(entries)
+    failures = 0
+    queue = list(entries)
+    retried: set[int] = set()
     with download.new_client() as client:
-        for index, entry in enumerate(entries):
+        while queue:
             _check(cancel)
-            report("download", index + 1, total, _label(entry), index / total)
+            entry = queue.pop(0)
+            done = total - len(queue) - 1
+            report("download", done + 1, total, _label(entry), done / total)
             if entry.source is not None:
-                sources.append(Path(entry.source))
+                sources[entry.rank] = Path(entry.source)
                 continue
-            assert entry.opening is not None
 
             def on_bytes(
-                done: int, size: int | None, index: int = index, label: str = _label(entry)
+                received: int, size: int | None, done: int = done, label: str = _label(entry)
             ) -> None:
-                part = done / size if size else 0.0
-                report("download", index + 1, total, label, (index + part) / total)
+                part = received / size if size else 0.0
+                report("download", done + 1, total, label, (done + part) / total)
 
-            versions = [entry.opening, *_other_versions(entry.opening)]
-            for version in versions:
-                try:
-                    path = download.download_video(
-                        version, cache_dir, client, on_bytes=on_bytes, cancel=cancel
-                    )
-                except VideoGoneError:
-                    continue
-                entry.opening = version
-                sources.append(path)
-                break
-            else:
-                gone.append(entry)
-    if gone:
-        # Reported together, once everything else is safely downloaded.
-        names = ", ".join(f"#{entry.rank} {_label(entry)}" for entry in gone)
-        raise VideoGoneError(f"No longer on AnimeThemes: {names}", [entry.rank for entry in gone])
-    return sources
+            try:
+                sources[entry.rank] = _fetch_any(entry, cache_dir, client, on_bytes, cancel)
+            except (VideoGoneError, MediaError) as exc:
+                skipped[entry.rank] = exc.code
+            except DownloadError as exc:
+                failures += 1
+                # Failing again and again is the connection, not the video. Trying
+                # again later continues from here.
+                if failures >= 3 or total == 1:
+                    raise
+                if entry.rank in retried:
+                    skipped[entry.rank] = exc.code
+                else:
+                    # The server may have recovered once the others are done.
+                    retried.add(entry.rank)
+                    queue.append(entry)
+                continue
+            failures = 0
+    return [(entry, sources[entry.rank]) for entry in entries if entry.rank in sources], skipped
 
 
-def _other_versions(opening: Opening) -> list[Opening]:
-    return [opening.model_copy(update=video.model_dump()) for video in opening.other_videos]
+def _fetch_any(
+    entry: ResolvedEntry,
+    cache_dir: Path,
+    client: httpx.Client,
+    on_bytes: download.ByteProgress,
+    cancel: threading.Event | None,
+) -> Path:
+    while True:
+        assert entry.opening is not None
+        try:
+            return download.download_video(
+                entry.opening, cache_dir, client, on_bytes=on_bytes, cancel=cancel
+            )
+        except (VideoGoneError, MediaError):
+            if not entry.use_another_video():
+                raise
 
 
 def _plan(
@@ -287,7 +318,7 @@ def _make(
     _check_disk(entries, output, cache_dir, destination.parent)
     report = _Reporter(on_progress)
 
-    sources = _fetch(entries, cache_dir, report, cancel)
+    sources, skipped = _fetch(entries, cache_dir, report, cancel)
 
     # Work next to the destination: the system's temporary folder may be small.
     with tempfile.TemporaryDirectory(prefix=".tao-", dir=destination.parent) as directory:
@@ -298,10 +329,15 @@ def _make(
             shutil.copy(font, fonts)
 
         clips: list[_Clip] = []
-        for index, (entry, source) in enumerate(zip(entries, sources, strict=True)):
+        for index, (entry, source) in enumerate(sources):
             _check(cancel)
-            report("render", index + 1, len(entries), _label(entry), 0.05 * index / len(entries))
-            clips.append(_plan(entry, source, output, cache_dir, cancel))
+            report("render", index + 1, len(sources), _label(entry), 0.05 * index / len(sources))
+            try:
+                clips.append(_plan(entry, source, output, cache_dir, cancel))
+            except MediaError as exc:
+                skipped[entry.rank] = exc.code
+        if not clips:
+            raise VideoGoneError("None of the videos can be used.", sorted(skipped))
 
         fps = output.fps or _common_fps(clips)
         colors = pick_distinct([clip.colors for clip in clips])
@@ -313,7 +349,7 @@ def _make(
         duration = _render(lockfile.title, clips, output, fps, joined, work_dir, report, cancel)
         os.replace(joined, destination)
 
-    return MakeResult(output=destination, duration=duration, entries=len(entries))
+    return MakeResult(output=destination, duration=duration, entries=len(clips), skipped=skipped)
 
 
 def _render(

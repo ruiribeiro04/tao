@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+import httpx
+
+from top_anime_openings import download
 from top_anime_openings.animethemes import AnimeThemesClient, Candidate
 from top_anime_openings.errors import ProviderError
 from top_anime_openings.lockfile import MatchNote, MatchStatus, Opening, ResolvedEntry
@@ -229,13 +232,16 @@ class Resolver:
         *,
         animethemes: AnimeThemesClient | None = None,
         musicbrainz: MusicBrainzClient | None = None,
+        videos: httpx.Client | None = None,
     ) -> None:
         self.animethemes = animethemes or AnimeThemesClient(cache_dir)
         self.musicbrainz = musicbrainz or MusicBrainzClient(cache_dir)
+        self._videos = videos or download.new_client()
 
     def close(self) -> None:
         self.animethemes.close()
         self.musicbrainz.close()
+        self._videos.close()
 
     def search(self, text: str) -> list[Opening]:
         """Free-text search for choosing an opening by hand."""
@@ -248,6 +254,26 @@ class Resolver:
         return [match.candidate.opening for match in matches[:30]]
 
     def resolve(self, entry: RankingEntry) -> ResolvedEntry:
+        """Find the opening, and make sure that its video really exists."""
+        result = self._match(entry)
+        while result.opening and download.is_gone(self._videos, result.opening.video_link):
+            anime = result.opening.anime_romaji
+            if result.use_another_video():
+                continue
+            nearby = next(
+                (
+                    item
+                    for item in result.alternatives
+                    if item.anime_romaji == anime and item.theme_type == "OP"
+                ),
+                None,
+            )
+            result.opening = nearby
+            result.status = "check" if nearby else "missing"
+            result.note = "video_replaced" if nearby else "video_gone"
+        return result
+
+    def _match(self, entry: RankingEntry) -> ResolvedEntry:
         if entry.source is not None:
             return ResolvedEntry(
                 rank=entry.rank,

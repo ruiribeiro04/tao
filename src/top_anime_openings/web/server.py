@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import socket
@@ -71,6 +72,9 @@ class _Guard:
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
+        # Lets a page left open from before an update notice that it is outdated.
+        pages = b"".join(path.read_bytes() for path in sorted(STATIC.iterdir()))
+        self.build = hashlib.sha256(pages).hexdigest()[:12]
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
@@ -82,7 +86,9 @@ class _Guard:
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                MutableHeaders(scope=message).update(SECURITY_HEADERS)
+                headers = MutableHeaders(scope=message)
+                headers.update(SECURITY_HEADERS)
+                headers["X-Tao-Build"] = self.build
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
@@ -102,6 +108,7 @@ class Job:
     error: str | None = None
     detail: str | None = None
     ranks: list[int] = field(default_factory=list)
+    skipped: dict[int, str] = field(default_factory=dict)
     cancel: threading.Event = field(default_factory=threading.Event)
 
     def as_dict(self) -> dict[str, Any]:
@@ -119,6 +126,7 @@ class Job:
             "detail": self.detail,
             # The entries that caused the error, when they are known.
             "ranks": self.ranks,
+            "skipped": self.skipped,
         }
 
 
@@ -254,7 +262,7 @@ class TaoApp:
             log.exception("The video could not be made")
             job.error, job.detail, job.state = "unknown", str(exc), "failed"
         else:
-            job.output, job.state = result.output, "done"
+            job.output, job.skipped, job.state = result.output, result.skipped, "done"
 
     async def job_status(self, request: Request) -> Response:
         return JSONResponse(self.job.as_dict())

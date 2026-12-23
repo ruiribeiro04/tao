@@ -16,13 +16,11 @@ runner = CliRunner()
 @pytest.fixture
 def made(monkeypatch: pytest.MonkeyPatch, catalog: Catalog) -> list:
     """Replace the network and the rendering; collect what would be rendered."""
-    resolver = catalog(
-        themes={
-            "Gurenge": [theme("Gurenge", "Kimetsu no Yaiba")],
-            "Blue Bird": [theme("Blue Bird", "Bakuman"), theme("Blue Bird", "Naruto")],
-        }
-    )
-    monkeypatch.setattr(cli, "Resolver", lambda cache: resolver)
+    themes = {
+        "Gurenge": [theme("Gurenge", "Kimetsu no Yaiba")],
+        "Blue Bird": [theme("Blue Bird", "Bakuman"), theme("Blue Bird", "Naruto")],
+    }
+    monkeypatch.setattr(cli, "Resolver", lambda cache: catalog(themes=themes))
     calls: list = []
 
     def fake(lockfile, output, **_):  # type: ignore[no-untyped-def]

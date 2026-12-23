@@ -130,6 +130,8 @@ a { color: inherit; }
   max-width: 100%;
 }
 
+.problem p { margin: 0; white-space: pre-line; }
+
 /* --- 1: the list --- */
 
 .sheet {

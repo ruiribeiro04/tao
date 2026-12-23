@@ -40,6 +40,16 @@ def _check_link(link: str) -> None:
         raise DownloadError(f"Refusing to download from an unexpected address: {link}")
 
 
+def is_gone(client: httpx.Client, link: str) -> bool:
+    """Ask for a single byte. Only a clear "not found" counts, not a busy server."""
+    headers = {"User-Agent": USER_AGENT, "Range": "bytes=0-0"}
+    try:
+        with client.stream("GET", link, headers=headers) as response:
+            return response.status_code in (404, 410)
+    except httpx.TransportError:
+        return False
+
+
 def media_dir(cache_dir: Path, opening: Opening) -> Path:
     return cache_dir / "media" / str(opening.video_id)
 

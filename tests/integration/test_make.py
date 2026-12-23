@@ -14,8 +14,8 @@ from top_anime_openings import make as making
 from top_anime_openings.errors import (
     CancelledError,
     DiskSpaceError,
+    DownloadError,
     InputError,
-    MediaError,
     VideoGoneError,
 )
 from top_anime_openings.ffmpeg import ffmpeg_exe, probe, run_ffmpeg
@@ -133,47 +133,92 @@ def test_cancelling_leaves_nothing_behind(sources: list[Path], tmp_path: Path) -
     assert list((tmp_path / "out").iterdir()) == []
 
 
-def test_damaged_video_keeps_the_previous_result(sources: list[Path], tmp_path: Path) -> None:
-    broken = tmp_path / "broken.mp4"
-    broken.write_bytes(b"nothing")
-    target = tmp_path / "o.mp4"
-    target.write_bytes(b"previous")
-    with pytest.raises(MediaError, match=r"broken\.mp4"):
-        make_video(lockfile([sources[0], broken]), target, cache_dir=tmp_path)
-    assert target.read_bytes() == b"previous"
+def online(rank: int, video_id: int, *others: int) -> ResolvedEntry:
+    link = "https://v.animethemes.moe/x"
+    opening = Opening(
+        theme_id=rank, theme_type="OP", sequence=1, song=f"S{rank}", anime="A",
+        anime_romaji="A", video_id=video_id, video_link=link,
+        other_videos=[OtherVideo(video_id=other, video_link=link) for other in others],
+    )  # fmt: skip
+    return ResolvedEntry(rank=rank, title="x", opening=opening)
 
 
-def test_missing_videos_use_another_version_or_are_reported_together(
-    sources: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fetched = []
+@pytest.fixture
+def fetched(sources: list[Path], monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Downloads by number: from 100 the video is gone, from 200 the server fails."""
+    result: list[int] = []
 
     def fake(opening: Opening, *_: object, **__: object) -> Path:
+        if opening.video_id >= 200:
+            raise DownloadError("HTTP 503")
         if opening.video_id >= 100:
             raise VideoGoneError("HTTP 404")
-        fetched.append(opening.video_id)
+        result.append(opening.video_id)
         return sources[0]
 
     monkeypatch.setattr(making.download, "download_video", fake)
+    return result
 
-    def entry(rank: int, video_id: int, *others: int) -> ResolvedEntry:
-        link = "https://v.animethemes.moe/x"
-        opening = Opening(
-            theme_id=rank, theme_type="OP", sequence=1, song=f"S{rank}", anime="A",
-            anime_romaji="A", video_id=video_id, video_link=link,
-            other_videos=[OtherVideo(video_id=other, video_link=link) for other in others],
-        )  # fmt: skip
-        return ResolvedEntry(rank=rank, title="x", opening=opening)
 
+def test_the_video_is_made_without_what_cannot_be_had(
+    sources: list[Path], tmp_path: Path, fetched: list[int]
+) -> None:
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"nothing")
+    project = lockfile(sources, countdown=True)
+    project.entries = [
+        online(1, 100),
+        online(2, 101, 102, 7),
+        online(3, 200),
+        online(4, 8),
+        ResolvedEntry(rank=5, title="x", source=str(broken)),
+    ]
+    result = make_video(project, tmp_path / "o.mp4", cache_dir=tmp_path)
+    assert result.skipped == {1: "video_gone", 3: "download", 5: "media"}
+    assert sorted(fetched) == [7, 8]
+    assert result.entries == 2
+    assert probe(result.output).duration == pytest.approx(1 + 2 * 5, abs=0.1)
+
+
+def test_busy_server_gets_a_second_chance_at_the_end(
+    sources: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[int] = []
+
+    def busy_once(opening: Opening, *_: object, **__: object) -> Path:
+        order.append(opening.video_id)
+        if order == [1]:
+            raise DownloadError("HTTP 503")
+        return sources[0]
+
+    monkeypatch.setattr(making.download, "download_video", busy_once)
     project = lockfile(sources)
-    project.entries = [entry(1, 100), entry(2, 101, 102, 7), entry(3, 103, 104), entry(4, 8)]
-    with pytest.raises(VideoGoneError) as caught:
-        make_video(project, tmp_path / "o.mp4", cache_dir=tmp_path)
-    assert caught.value.ranks == [1, 3]
-    assert fetched == [7, 8]
+    project.entries = [online(1, 1), online(2, 2)]
+    result = make_video(project, tmp_path / "o.mp4", cache_dir=tmp_path)
+    assert (order, result.skipped, result.entries) == ([1, 2, 1], {}, 2)
 
-    project.entries = [entry(2, 101, 7)]
-    assert make_video(project, tmp_path / "o.mp4", cache_dir=tmp_path).output.exists()
+
+def test_lost_connection_stops_instead_of_dropping_everything(
+    sources: list[Path], tmp_path: Path, fetched: list[int]
+) -> None:
+    project = lockfile(sources)
+    project.entries = [online(1, 7), *(online(n, 200) for n in (2, 3, 4)), online(5, 8)]
+    with pytest.raises(DownloadError):
+        make_video(project, tmp_path / "o.mp4", cache_dir=tmp_path)
+    assert fetched == [7]
+
+
+def test_nothing_usable_is_an_error(
+    sources: list[Path], tmp_path: Path, fetched: list[int]
+) -> None:
+    project = lockfile(sources)
+    project.entries = [online(1, 100), online(2, 101)]
+    target = tmp_path / "o.mp4"
+    target.write_bytes(b"previous")
+    with pytest.raises(VideoGoneError) as caught:
+        make_video(project, target, cache_dir=tmp_path)
+    assert caught.value.ranks == [1, 2]
+    assert target.read_bytes() == b"previous"
 
 
 def test_problems_are_found_before_starting(

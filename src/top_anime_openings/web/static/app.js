@@ -38,6 +38,14 @@ class AppError extends Error {
   }
 }
 
+let build = null;
+
+/** Reload a page left open from before the program was updated. Nothing is lost: see remember(). */
+function noticeUpdate(current) {
+  build ??= current;
+  if (current && current !== build && document.body.dataset.step !== "work") location.reload();
+}
+
 async function api(path, { body, method = "POST", signal } = {}) {
   let response;
   try {
@@ -51,6 +59,7 @@ async function api(path, { body, method = "POST", signal } = {}) {
     if (error.name === "AbortError") throw error;
     throw new AppError("gone");
   }
+  noticeUpdate(response.headers.get("X-Tao-Build"));
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new AppError(data.error ?? "unknown", data.detail);
   return data;
@@ -85,6 +94,8 @@ function go(step) {
   const from = document.body.dataset.step;
   for (const name of STEPS) $(name).hidden = name !== step;
   document.body.dataset.step = step;
+  // After a reload, everything past the list continues at the choices.
+  sessionStorage.setItem("tao-step", step === "write" ? "write" : "check");
   if (step !== "done") {
     $("result").removeAttribute("src");
     $("result").load();
@@ -460,7 +471,25 @@ function remove(entry) {
   if (next) $(`entry-${next.id}`).querySelector("[data-tool]").focus();
 }
 
+/** Keep the choices of this tab, so that reloading the page does not lose them. */
+function remember() {
+  const kept = entries.map(({ open, ...entry }) => entry);
+  sessionStorage.setItem("tao-entries", JSON.stringify({ entries: kept, title: $("title").value }));
+}
+
+function restore() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("tao-entries"));
+    entries = saved.entries;
+    $("title").value = saved.title;
+    nextId = Math.max(0, ...entries.map((entry) => entry.id)) + 1;
+  } catch {
+    entries = [];
+  }
+}
+
 function drawSummary() {
+  remember();
   const waiting = entries.filter((entry) => entry.status === "searching").length;
   const doubts = entries.filter((entry) => entry.status === "check" || entry.status === "missing").length;
   $("summary").textContent = !entries.length
@@ -509,6 +538,8 @@ async function make(event) {
       anime: entry.wanted.anime,
       source: entry.source ?? null,
       opening: entry.opening ?? null,
+      // Lets the program look for the same song elsewhere if a video is missing.
+      alternatives: entry.alternatives ?? [],
       start: entry.start,
       status: "ok",
     })),
@@ -575,21 +606,37 @@ function finish(job) {
   $("result").src = `/api/video?${Date.now()}`;
   $("save").href = "/api/video?download";
   $("saved").textContent = `${job.folder}/${job.file}`;
+
+  const left = Object.entries(job.skipped ?? {});
+  $("skipped").hidden = !left.length;
+  $("skipped-list").textContent = left
+    .map(([rank, reason]) => {
+      const entry = entries[rank - 1];
+      const song = entry ? (entry.opening?.song ?? written(entry)) : "";
+      return t("skippedOne", { rank, song, reason: t(`skipped_${reason}`) });
+    })
+    .join("\n");
+  $("replace").hidden = !entries.length;
+  $("replace").onclick = () => askForOthers(left.map(([rank]) => Number(rank)));
+}
+
+/** Mark openings whose video cannot be used and show them to the user. */
+function askForOthers(ranks) {
+  for (const rank of ranks) {
+    const entry = entries[rank - 1];
+    if (!entry) continue;
+    entry.alternatives = (entry.alternatives ?? []).filter((item) => item.theme_id !== entry.opening?.theme_id);
+    Object.assign(entry, { status: "missing", note: "video_gone", opening: null, source: null, start: null, open: null });
+  }
+  drawEntries();
+  go("check");
+  $(`entry-${entries[ranks[0] - 1]?.id}`)?.scrollIntoView({ block: "center" });
 }
 
 function fail(job) {
   if (job.ranks?.length && entries.length) {
-    // Only these need the user: go straight to them instead of a dead end.
-    for (const rank of job.ranks) {
-      const entry = entries[rank - 1];
-      if (!entry) continue;
-      entry.alternatives = (entry.alternatives ?? []).filter((item) => item.theme_id !== entry.opening?.theme_id);
-      Object.assign(entry, { status: "missing", note: "videoGone", opening: null, start: null, open: null });
-    }
-    drawEntries();
-    go("check");
+    askForOthers(job.ranks);
     setProblem("check-problem", t("error_video_gone"));
-    $(`entry-${entries[job.ranks[0] - 1]?.id}`)?.scrollIntoView({ block: "center" });
     return;
   }
   go("failed");
@@ -647,13 +694,18 @@ for (const button of document.querySelectorAll("[data-go]")) {
   });
 }
 
+restore();
 translate();
 setList(localStorage.getItem("tao-list") ?? "");
+$("title").addEventListener("input", remember);
 const job = await api("/api/job", { method: "GET" }).catch(() => null);
 if (job?.state === "running") {
   drawJob(job);
   go("work");
   watch();
+} else if (entries.length && sessionStorage.getItem("tao-step") === "check") {
+  go("check");
+  searchAll();
 } else {
   $("list").focus();
   $("list").setSelectionRange(0, 0);

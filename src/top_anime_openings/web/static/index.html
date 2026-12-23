@@ -84,6 +84,10 @@
 
     <section id="done" aria-labelledby="done-title" hidden>
       <h1 id="done-title" tabindex="-1" data-t="doneTitle"></h1>
+      <div id="skipped" class="problem" role="status" hidden>
+        <p id="skipped-list"></p>
+        <button type="button" class="link" id="replace" data-t="replaceSkipped"></button>
+      </div>
       <video id="result" controls playsinline></video>
       <p class="note"><span data-t="savedIn"></span> <span id="saved" class="path"></span></p>
       <div class="actions">

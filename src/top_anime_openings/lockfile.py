@@ -19,6 +19,8 @@ MatchNote = Literal[
     "counted_across_seasons",
     "not_an_opening",
     "not_found",
+    "video_gone",
+    "video_replaced",
 ]
 
 
@@ -68,6 +70,26 @@ class ResolvedEntry(BaseModel):
     alternatives: list[Opening] = Field(default_factory=list)
     # Second at which the excerpt starts. None finds the liveliest part.
     start: float | None = Field(default=None, ge=0)
+
+    def use_another_video(self) -> bool:
+        """Switch to another video of the same song: a version, or where it was used again."""
+        if self.opening is None:
+            return False
+        if self.opening.other_videos:
+            following, *rest = self.opening.other_videos
+            changes = {**following.model_dump(), "other_videos": rest}
+            self.opening = self.opening.model_copy(update=changes)
+            return True
+        gone = self.opening
+        self.alternatives = [item for item in self.alternatives if item.theme_id != gone.theme_id]
+        for item in self.alternatives:
+            # Different songs can share a title, so the artist has to match too.
+            if item.song.casefold() == gone.song.casefold() and set(item.artists) & set(
+                gone.artists
+            ):
+                self.opening = item
+                return True
+        return False
 
     @property
     def usable(self) -> bool:
